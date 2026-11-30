@@ -390,6 +390,14 @@ Deno.test("scalar values are strict and conflicting repeated fields reject the w
     patch: { priority: 1, dueDate: "2026-11-06", completed: true },
   });
   equal(parseTaskCommand("due -"), { kind: "update", patch: { dueDate: null } });
+  equal(parseTaskCommand("due tomorrow"), {
+    kind: "update",
+    patch: { dueDate: "tomorrow" },
+  });
+  equal(parseTaskCommand("due 6/11/26 trailing"), {
+    kind: "update",
+    patch: { dueDate: "6/11/26 trailing" },
+  });
   for (
     const text of [
       "p 1 p 2",
@@ -400,9 +408,6 @@ Deno.test("scalar values are strict and conflicting repeated fields reject the w
       "p 6",
       "p 1.0",
       "p 1 trailing",
-      "due tomorrow",
-      "due 31/11/26",
-      "due 6/11/26 trailing",
       "done yes",
       "work done now",
     ]
@@ -413,12 +418,25 @@ Deno.test("invalid combined operations never return a partial patch", () => {
   for (
     const text of [
       "assign <@UJAMES> p 6",
-      "link https://example.com due 31/11/26",
+      "link https://example.com due - due 6/11/26",
       "123 done link ftp://example.com",
       "task Review assign <@UJAMES> link https://example.com nonsense",
       "task Review describe text p 1 extra",
     ]
   ) invalid(text);
+});
+
+Deno.test("requests parses supported task fields without treating them as edits", () => {
+  equal(parseTaskCommand("requests link due"), {
+    kind: "field-request",
+    fields: ["links", "dueDate"],
+  });
+  equal(parseTaskCommand("123 requests assign, description"), {
+    kind: "field-request",
+    number: 123,
+    fields: ["assignees", "description"],
+  });
+  invalid("requests link unsupported");
 });
 
 Deno.test("malformed quotes, mentions and wrappers are actionable errors", () => {
@@ -485,6 +503,7 @@ Deno.test("UK dates validate leap years without timezone conversion", () => {
   equal(parseDueDate("6/11/26"), "2026-11-06");
   equal(parseDueDate("29/2/28"), "2028-02-29");
   equal(formatDueDate("2026-11-06"), "6/11/2026");
+  equal(formatDueDate("tomorrow"), "tomorrow");
   for (const date of ["29/2/26", "31/4/26", "0/11/26", "1/13/26"]) {
     equal(parseDueDate(date), undefined);
   }

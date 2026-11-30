@@ -81,13 +81,6 @@ function validate(input: TaskInput) {
     input.priority !== null &&
     (!Number.isInteger(input.priority) || input.priority < 1 || input.priority > 5)
   ) throw new TaskCommandError("Priority must be 1–5; 1 is highest.");
-  if (input.dueDate !== null) {
-    const date = new Date(`${input.dueDate}T00:00:00Z`);
-    if (
-      !/^\d{4}-\d{2}-\d{2}$/.test(input.dueDate) || Number.isNaN(date.getTime()) ||
-      date.toISOString().slice(0, 10) !== input.dueDate
-    ) throw new TaskCommandError("Use a valid due date.");
-  }
   for (const links of [input.jiraLinks ?? [], input.githubLinks ?? []]) {
     if (
       links.length > 10 ||

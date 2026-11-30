@@ -84,6 +84,46 @@ Deno.test("reset refuses incomplete reads and reports failed deletes", async () 
   }
 });
 
+Deno.test("reset updates each task before clearing records and preserves deletion notice pointers", async () => {
+  const removed: string[] = [];
+  const updated: string[] = [];
+  const result = await resetTaskDatabase(
+    {
+      apps: {
+        datastore: {
+          query: ({ datastore }) =>
+            Promise.resolve({
+              ok: true,
+              items: datastore === "tasks"
+                ? [{ id: "CTEST:1.1" }, { id: "CTEST:2.1" }]
+                : datastore === "task_displays"
+                ? [
+                  { id: "card", kind: undefined },
+                  { id: "deletion:UALICE", kind: "deletion-notice" },
+                ]
+                : [{ id: "record" }],
+            }),
+          delete: ({ datastore, id }) => {
+            removed.push(`${datastore}:${id}`);
+            return Promise.resolve({ ok: true });
+          },
+        },
+      },
+    },
+    (taskId) => {
+      assert(
+        removed.length === 0,
+        "Messages must be reconciled before records are cleared",
+      );
+      updated.push(taskId);
+      return Promise.resolve();
+    },
+  );
+  assert(updated.join() === "CTEST:1.1,CTEST:2.1");
+  assert(result.tasks === 2);
+  assert(!removed.includes("task_displays:deletion:UALICE"));
+});
+
 Deno.test("reset command replies in its source thread and ignores bots and ordinary channel text", async () => {
   const posts: string[] = [];
   let resets = 0;
@@ -133,7 +173,8 @@ Deno.test("reset command replies in its source thread and ignores bots and ordin
   assert(resets === 0);
   await handleMessage(event, client, undefined, undefined, undefined, reset);
   assert(
-    Number(resets) === 1 && posts[0].includes("3 task records and 2 assignment records"),
+    Number(resets) === 1 && posts[0].includes("Deleted 3 task records") &&
+      posts[0].includes("cleared 2 assignment records"),
   );
   await handleMessage(
     event,

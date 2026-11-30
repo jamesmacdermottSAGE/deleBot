@@ -27,10 +27,11 @@ Deno.test("BS4 deletion updates cards and sends one top-level DM per participant
   assert("outputs" in result, JSON.stringify(result));
   const notices = f.posts.slice(count);
   assert(
-    notices.length === 2 && notices.every((post) => !post.thread_ts),
+    notices.length === 1 && notices.every((post) => !post.thread_ts),
     JSON.stringify(notices),
   );
-  assert(new Set(notices.map((post) => post.channel)).size === 2);
+  assert(notices[0].channel === "DUALICE");
+  assert(!notices.some((post) => post.channel === "DUCREATOR"));
   assert(notices.every((post) => post.text.includes("Deleted by <@UCREATOR>")));
   for (const original of originals) {
     assert(
@@ -49,10 +50,9 @@ Deno.test("BS4 amendments identify the editor and notify participants outside th
   await f.command("UALICE", `${f.task().number} desc Updated details`);
   const notices = f.posts.slice(count).filter((post) => !post.thread_ts);
   assert(
-    notices.length === 2 &&
-      notices.every((post) =>
-        post.text.includes("📝") && post.text.includes("Amended by <@UALICE>")
-      ),
+    notices.length === 1 && notices[0].channel === "DUCREATOR" &&
+      notices[0].text.includes("📝") &&
+      notices[0].text.includes("Amended by <@UALICE>"),
     JSON.stringify(notices),
   );
   assert(f.task().description === "Updated details");
@@ -349,8 +349,9 @@ Deno.test("BS4 approved deletions send top-level DMs and refresh original approv
     assert(f.task().deleted && f.task().deletedBy === "UCREATOR");
     const notices = f.posts.slice(count);
     assert(
-      notices.length === 2 &&
-        notices.every((post) => !post.thread_ts && /deleted/i.test(post.text)),
+      notices.length === 1 &&
+        notices.every((post) => !post.thread_ts && /deleted/i.test(post.text)) &&
+        notices[0].channel === "DUALICE",
       JSON.stringify(notices),
     );
   }

@@ -248,7 +248,11 @@ export class SlackTaskDisplays implements TaskDisplays {
       if (!page.ok || !Array.isArray(page.items)) {
         throw new Error("Cannot load displayed task messages.");
       }
-      rows.push(...page.items.filter((row) => row.kind !== "update"));
+      rows.push(
+        ...page.items.filter((row) =>
+          row.kind !== "update" && row.kind !== "deletion-notice"
+        ),
+      );
       cursor = page.next_cursor || page.response_metadata?.next_cursor || undefined;
       if (cursor && cursors.has(cursor)) throw new Error("Repeated display cursor.");
       if (cursor) cursors.add(cursor);
@@ -530,8 +534,8 @@ export class SlackTaskDisplays implements TaskDisplays {
           ...[...destinations.values()].map((d) => d.user),
           ...Object.keys(task.assignmentResponses ?? {}).filter((id) => /^[UW]/.test(id)),
           ...Object.keys(task.participation?.collaborators ?? {}),
-          ...(notice.actorId ? [notice.actorId] : []),
         ]);
+        if (notice.actorId) users.delete(notice.actorId);
         destinations.clear();
         for (const user of users) {
           try {
@@ -552,6 +556,7 @@ export class SlackTaskDisplays implements TaskDisplays {
       }
       const sentDestinations = new Set<string>();
       for (const destination of destinations.values()) {
+        if (notice.actorId === destination.user) continue;
         if (
           !notice.directMessage && newlyInvited.has(destination.user) &&
           !notice.notifyNewAssignees
@@ -567,7 +572,10 @@ export class SlackTaskDisplays implements TaskDisplays {
             `${destination.channel}:${destination.thread}:${destination.user}`;
           if (sentDestinations.has(destinationKey)) continue;
           sentDestinations.add(destinationKey);
-          const id = `update:${task.id}:${notice.eventKey}:${destinationKey}`;
+          const deletionNotice = notice.directMessage && !!task.deleted;
+          const id = deletionNotice
+            ? `deletion:${destination.user}`
+            : `update:${task.id}:${notice.eventKey}:${destinationKey}`;
           const saved = await retrySlack(
             "task_displays.get",
             () =>
@@ -577,9 +585,33 @@ export class SlackTaskDisplays implements TaskDisplays {
               }),
           );
           if (!saved.ok) throw new Error("Cannot check update delivery.");
-          if (saved.item?.kind === "update") continue;
+          if (!deletionNotice && saved.item?.kind === "update") continue;
+          if (
+            deletionNotice && saved.item?.kind === "deletion-notice" &&
+            saved.item.task_id === task.id &&
+            typeof saved.item.channel_id === "string" &&
+            typeof saved.item.message_ts === "string"
+          ) {
+            const updated = await this.client.chat.update({
+              channel: saved.item.channel_id,
+              ts: saved.item.message_ts,
+              text: notice.text,
+              blocks: [],
+              unfurl_links: false,
+              unfurl_media: false,
+            });
+            if (
+              updated.ok ||
+              ["message_not_found", "message_not_modified"].includes(updated.error ?? "")
+            ) {
+              if (updated.ok || updated.error === "message_not_modified") continue;
+            } else {
+              throw new Error("Cannot update deletion notification.");
+            }
+          }
+          const messageId = `update:${task.id}:${notice.eventKey}:${destinationKey}`;
           const bytes = new Uint8Array(
-            await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)),
+            await crypto.subtle.digest("SHA-256", new TextEncoder().encode(messageId)),
           );
           const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
           const clientId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${
@@ -616,7 +648,16 @@ export class SlackTaskDisplays implements TaskDisplays {
             () =>
               this.client.apps.datastore.put({
                 datastore: TaskDisplaysDatastore.name,
-                item: { id, task_id: task.id, kind: "update" },
+                item: deletionNotice
+                  ? {
+                    id,
+                    task_id: task.id,
+                    channel_id: destination.channel,
+                    message_ts: result.ts,
+                    user_id: destination.user,
+                    kind: "deletion-notice",
+                  }
+                  : { id, task_id: task.id, kind: "update" },
               }),
           );
           if (!stored.ok) throw new Error("Cannot save update delivery.");

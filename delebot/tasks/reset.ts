@@ -21,6 +21,7 @@ interface ResetClient {
 
 export async function resetTaskDatabase(
   client: ResetClient,
+  beforeTaskClear?: (taskId: string) => Promise<void>,
 ): Promise<{ tasks: number; notifications: number }> {
   const collected = new Map<string, string[]>();
   for (
@@ -48,6 +49,7 @@ export async function resetTaskDatabase(
         if (typeof item.id !== "string" || !item.id) {
           throw new Error("Invalid reset record.");
         }
+        if (datastore === "task_displays" && item.kind === "deletion-notice") continue;
         ids.add(item.id);
       }
       cursor = page.next_cursor || page.response_metadata?.next_cursor || undefined;
@@ -55,6 +57,9 @@ export async function resetTaskDatabase(
       if (cursor) cursors.add(cursor);
     } while (cursor);
     collected.set(datastore, [...ids]);
+  }
+  if (beforeTaskClear) {
+    for (const id of collected.get("tasks")!) await beforeTaskClear(id);
   }
   for (const [datastore, ids] of collected) {
     if (client.apps.datastore.bulkDelete) {

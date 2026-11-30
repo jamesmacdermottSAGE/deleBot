@@ -252,6 +252,7 @@ async function renderDecision(
       eventKey: `${bound.invitation.channelId}:${decision.messageTs}`,
       notifyNewAssignees: decision.kind === "reject",
       preserveCreationThread: decision.kind === "reject",
+      actorId: bound.invitation.recipientId,
       sourceChannel: bound.invitation.channelId!,
       sourceThread: bound.invitation.messageTs!,
       text: `*${
@@ -419,6 +420,12 @@ async function deliverDecision(
   }
   await renderDecision(bound, dependencies, !delivery.failed.length, !rejection);
   if (delivery.failed.length) {
+    console.warn(JSON.stringify({
+      event: "assignment_action_delivery_failed",
+      taskId: bound.task.id,
+      recipientId: bound.invitation.recipientId,
+      failures: delivery.failed,
+    }));
     return {
       ok: false,
       interactive: true,
@@ -1024,7 +1031,12 @@ export async function assignmentBlockActionHandler(
   const dependencies = productionDependencies(client);
   let result: AssignmentActionResult;
   if (
-    [ASSIGNMENT_ACCEPT, ASSIGNMENT_REJECT, ASSIGNMENT_RETURN_DELETE].includes(
+    [
+      ASSIGNMENT_ACCEPT,
+      ASSIGNMENT_REJECT,
+      ASSIGNMENT_DELEGATE,
+      ASSIGNMENT_RETURN_DELETE,
+    ].includes(
       submitted.actionId,
     )
   ) {

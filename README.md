@@ -28,7 +28,9 @@ Select real Slack mentions. Use `teams` to find team handles, `?` for brief help
   `edit access @person` replaces them; `access all` allows everyone with visibility.
 - The creator, accepted owner, accepted collaborators and Access holders can edit
   details. `block FIELD` restricts that field to Access holders, who can also unblock it.
-  Names include `name`, `assign`, `desc`, `p`, `due`, `link`, `jira`, `github` and `access`.
+  `requests FIELD` asks all Access holders to change a blocked field.
+- `due tomorrow` and other custom due-date text are accepted. `*` denotes a blocked field,
+  `**` a field-change request, and `||` separates related task trees.
 - Completion, reopening and deletion require Access. Others send approval requests.
   Accepted owners can invite collaborators without Access. `viewPerms` controls visibility.
 - Invitations offer Accept, Reject and Delegate. Rejections unwind delegation branches;

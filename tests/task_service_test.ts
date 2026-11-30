@@ -110,6 +110,22 @@ Deno.test("replayed and concurrent events preserve stable references without dup
   assert(!retried.created && !retried.task.completed && writes === repo.writes);
 });
 
+Deno.test("distinct source messages may create tasks with the same name", async () => {
+  const repo = new MemoryTaskRepository();
+  const [first, second] = await Promise.all([
+    createTask({ ...input, name: "Repeat" }, context, repo, access),
+    createTask(
+      { ...input, name: "Repeat" },
+      { ...context, messageTs: "1793690000.000002" },
+      repo,
+      access,
+    ),
+  ]);
+  assert(first.created && second.created);
+  assert(first.task.id !== second.task.id && first.task.name === second.task.name);
+  assert((await listTasks({ kind: "name", name: "Repeat" }, access, repo)).length === 2);
+});
+
 Deno.test("explicit viewer policies grant access but every selector excludes strangers", async () => {
   const repo = new MemoryTaskRepository();
   const { task } = await createTask(
@@ -583,7 +599,7 @@ Deno.test("invalid combined updates do not save or mutate any otherwise valid fi
       completed: true,
     },
     { assignees: ["all", "UALICE"], description: "Extra details", priority: 1 },
-    { priority: 1, dueDate: "2026-02-30", completed: true },
+    { priority: 1, dueDate: "2026-02-30", completed: true, set: { name: " " } },
   ];
   for (const [index, patch] of invalidPatches.entries()) {
     const error = await rejection(() =>

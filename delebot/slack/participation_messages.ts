@@ -13,6 +13,7 @@ import {
   taskActionApprovers,
   type TaskActionRequest,
   taskCanCollaborate,
+  type TaskFieldRequest,
   type TaskParticipation,
 } from "../tasks/participation.ts";
 import type { TaskRepository } from "../tasks/repository.ts";
@@ -96,6 +97,7 @@ function blocks(
   delivery: ParticipationDelivery,
   text: string,
 ): MessageBlocks {
+  if (delivery.kind === "field") return messageSections(text);
   const value = JSON.stringify({
     taskId: task.id,
     eventKey,
@@ -158,6 +160,11 @@ function state(
     ) return "cancelled";
     return invitation.status;
   }
+  if (delivery.kind === "field") {
+    const request = task.participation?.fieldRequests?.[delivery.reference];
+    if (!request || task.deleted) return "cancelled";
+    return request.status;
+  }
   const request = task.participation?.requests[delivery.reference];
   if (!request) return "cancelled";
   return request.status;
@@ -202,6 +209,33 @@ export function collaborationStatusText(
   return `${taskTitle(task)}\n\nCollaboration requested.\n${statuses.join("\n")}`;
 }
 
+function fieldRequestStatusText(
+  task: Task,
+  request: TaskFieldRequest,
+): string {
+  const fields = request.fields.map((field) =>
+    ({
+      name: "name",
+      assignees: "assign",
+      description: "description",
+      priority: "priority",
+      dueDate: "due date",
+      links: "links",
+      jiraLinks: "Jira links",
+      githubLinks: "GitHub links",
+      completed: "completion",
+      viewPerms: "view permissions",
+      editPerms: "Access",
+    })[field]
+  ).join(", ");
+  const status = request.status === "pending"
+    ? `requests changes to ${fields}`
+    : request.status === "approved"
+    ? `field change request for ${fields} was fulfilled`
+    : `field change request for ${fields} was cancelled`;
+  return `${taskTitle(task)}\n\n${status}.`;
+}
+
 function textFor(
   task: ParticipatingTask,
   delivery: ParticipationDelivery,
@@ -211,6 +245,25 @@ function textFor(
   if (delivery.kind === "collaboration") {
     const invitation = task.participation!.collaborators[userId];
     return `<@${invitation.invitedBy}> invited you to collaborate on task ${title}.\n\nAccept or reject below, or reply with \`collab accept\` or \`collab reject\`. Collaboration does not change the assignee.`;
+  }
+  if (delivery.kind === "field") {
+    const request = task.participation!.fieldRequests![delivery.reference];
+    const fields = request.fields.map((field) =>
+      ({
+        name: "name",
+        assignees: "assign",
+        description: "description",
+        priority: "priority",
+        dueDate: "due date",
+        links: "links",
+        jiraLinks: "Jira links",
+        githubLinks: "GitHub links",
+        completed: "completion",
+        viewPerms: "view permissions",
+        editPerms: "Access",
+      })[field]
+    ).join(", ");
+    return `<@${request.requestedBy}> requests changes to blocked fields: ${fields}.`;
   }
   const request = task.participation!.requests[delivery.reference];
   return `<@${request.requestedBy}> requests ${
@@ -254,6 +307,18 @@ export async function notifyParticipation(
           (!current.completed && request.kind === "incomplete"))
       ) {
         request.status = "cancelled";
+        closedRequests = true;
+      }
+    }
+    for (const request of Object.values(current.participation.fieldRequests ?? {})) {
+      if (request.status !== "pending") continue;
+      if (current.deleted) {
+        request.status = "cancelled";
+        closedRequests = true;
+      } else if (
+        request.fields.every((field) => !current.blockedFields?.includes(field))
+      ) {
+        request.status = "approved";
         closedRequests = true;
       }
     }
@@ -317,12 +382,15 @@ export async function notifyParticipation(
       }
       const users = new Set<string>();
       const request = current.participation.requests[delivery.reference];
-      const principals = delivery.kind === "approval"
+      const principals = delivery.kind === "approval" || delivery.kind === "field"
         ? taskActionApprovers(current)
         : delivery.recipients;
       const active = !current.deleted &&
         (delivery.kind === "approval"
           ? request?.status === "pending"
+          : delivery.kind === "field"
+          ? current.participation.fieldRequests?.[delivery.reference]?.status ===
+            "pending"
           : !current.completed);
       if (active) {
         for (const principal of principals) {
@@ -359,7 +427,8 @@ export async function notifyParticipation(
           let nextStatus = state(current, eventKey, delivery, userId);
           if (
             !canAccessTask({ ...current, deleted: false }, access) ||
-            (delivery.kind === "approval" && nextStatus === "pending" &&
+            ((delivery.kind === "approval" || delivery.kind === "field") &&
+              nextStatus === "pending" &&
               !canManageTask(current, access))
           ) nextStatus = "cancelled";
           if (nextStatus === "pending") {
@@ -390,6 +459,11 @@ export async function notifyParticipation(
           const visible = canAccessTask({ ...current, deleted: false }, access);
           const text = !visible
             ? "This task is no longer available."
+            : delivery.kind === "field"
+            ? fieldRequestStatusText(
+              current,
+              current.participation.fieldRequests![delivery.reference],
+            )
             : delivery.kind === "approval" && request
             ? requestStatusText(current, request) +
               (request.status === "rejected" && request.resolvedBy === userId
@@ -449,7 +523,8 @@ export async function notifyParticipation(
           const access = await accessFor(current, userId, workspace, context);
           if (
             !canAccessTask(current, access) ||
-            (delivery.kind === "approval" && !canManageTask(current, access))
+            ((delivery.kind === "approval" || delivery.kind === "field") &&
+              !canManageTask(current, access))
           ) {
             failed.add(userId);
             continue;
@@ -481,7 +556,9 @@ export async function notifyParticipation(
             failed.add(userId);
             continue;
           }
-          if (context.executionId) await context.prepareInteractivity?.();
+          if (context.executionId && delivery.kind !== "field") {
+            await context.prepareInteractivity?.();
+          }
           const text = textFor(current, delivery, userId);
           const sent = await client.chat.postMessage(
             {
@@ -489,7 +566,7 @@ export async function notifyParticipation(
               text,
               unfurl_links: false,
               unfurl_media: false,
-              ...(context.executionId
+              ...(context.executionId && delivery.kind !== "field"
                 ? { blocks: blocks(current, eventKey, userId, binding, delivery, text) }
                 : {}),
               client_msg_id: binding.id,
@@ -508,7 +585,7 @@ export async function notifyParticipation(
             binding.contextSaved = true;
             await repository.save(current);
           }
-          if (context.executionId) interactive = true;
+          if (context.executionId && delivery.kind !== "field") interactive = true;
         } catch {
           failed.add(userId);
         }
@@ -559,6 +636,9 @@ async function handleParticipationActionUnlocked(
       binding.executionId !== action.executionId ||
       binding.channelId !== action.channelId || binding.messageTs !== action.messageTs
     ) return { ok: false, error: "This control is not available." };
+    if (delivery?.kind === "field") {
+      return { ok: false, error: "Field requests do not have response buttons." };
+    }
     const isCollaboration = action.actionId === COLLAB_ACCEPT ||
       action.actionId === COLLAB_REJECT;
     if ((delivery.kind === "collaboration") !== isCollaboration) {
@@ -664,6 +744,7 @@ async function handleParticipationActionUnlocked(
         ) return;
         const pendingParticipation = Object.values(final.participation.deliveryEvents)
           .some((event) =>
+            event.kind !== "field" &&
             Object.values(event.deliveries ?? {}).some((item) =>
               item.executionId === action.executionId && item.status === "pending"
             )

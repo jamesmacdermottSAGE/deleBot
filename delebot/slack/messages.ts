@@ -154,10 +154,11 @@ export function formatTask(
   teamNames: Record<string, string> = {},
   showNumber = true,
 ): string {
+  const blocked = new Set(task.blockedFields ?? []);
   return [
     showNumber ? `*Task #${task.number}: ${escapeText(task.name)}*` : taskTitle(task),
-    `*Assignees:* ${assignees(task, teamNames)}`,
-    ...declinedSummary(task),
+    ...(!blocked.has("assignees") ? [`*Assignees:* ${assignees(task, teamNames)}`] : []),
+    ...(!blocked.has("assignees") ? declinedSummary(task) : []),
     ...(task.participation &&
         Object.entries(task.participation.collaborators).some(([, entry]) =>
           entry.status === "accepted"
@@ -170,44 +171,43 @@ export function formatTask(
         }`,
       ]
       : []),
-    `*Description:* ${task.description ? escapeText(task.description) : ""}`,
-    `*Due:* ${dueDate(task.dueDate)}`,
-    `*Priority:* ${
-      task.priority == null
-        ? ""
-        : `${task.priority}${
-          task.priority === 1 ? " ❗❗" : task.priority === 2 ? " ❗" : ""
-        }`
-    }`,
-    `*Access:* ${permissions(task.editPerms, teamNames)}`,
-    ...(task.blockedFields?.length
-      ? [`*Blocked fields:* ${
-        task.blockedFields.map((field) =>
-          ({
-            name: "name",
-            assignees: "assign",
-            description: "desc",
-            priority: "p",
-            dueDate: "due",
-            links: "link",
-            jiraLinks: "jira",
-            githubLinks: "github",
-            completed: "complete",
-            viewPerms: "viewPerms",
-            editPerms: "access",
-          })[field]
-        ).join(", ")
-      }`]
+    ...(!blocked.has("description")
+      ? [`*Description:* ${task.description ? escapeText(task.description) : ""}`]
       : []),
-    task.links.length ? `*Links:*\n${task.links.map(link).join("\n")}` : "*Links:* ",
-    task.jiraLinks?.length
-      ? `*Jira:*\n${task.jiraLinks.map(link).join("\n")}`
-      : "*Jira:* ",
-    task.githubLinks?.length
-      ? `*GitHub:*\n${task.githubLinks.map(link).join("\n")}`
-      : "*GitHub:* ",
+    ...(!blocked.has("dueDate") ? [`*Due:* ${dueDate(task.dueDate)}`] : []),
+    ...(!blocked.has("priority")
+      ? [
+        `*Priority:* ${
+          task.priority == null
+            ? ""
+            : `${task.priority}${
+              task.priority === 1 ? " ❗❗" : task.priority === 2 ? " ❗" : ""
+            }`
+        }`,
+      ]
+      : []),
+    ...(!blocked.has("editPerms")
+      ? [`*Access:* ${permissions(task.editPerms, teamNames)}`]
+      : []),
+    ...(!blocked.has("links")
+      ? [task.links.length ? `*Links:*\n${task.links.map(link).join("\n")}` : "*Links:* "]
+      : []),
+    ...(!blocked.has("jiraLinks")
+      ? [
+        task.jiraLinks?.length
+          ? `*Jira:*\n${task.jiraLinks.map(link).join("\n")}`
+          : "*Jira:* ",
+      ]
+      : []),
+    ...(!blocked.has("githubLinks")
+      ? [
+        task.githubLinks?.length
+          ? `*GitHub:*\n${task.githubLinks.map(link).join("\n")}`
+          : "*GitHub:* ",
+      ]
+      : []),
     `*Created by:* ${mention(task.createdBy)}`,
-    `*Completed:* ${task.completed ? "✅" : ""}`,
+    ...(!blocked.has("completed") ? [`*Completed:* ${task.completed ? "✅" : ""}`] : []),
     "━━━━━━━━━━━━━━━━━━━━",
   ].join("\n\n");
 }

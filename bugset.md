@@ -22,6 +22,9 @@
 - `^` means "updates task"
 - `^^` means "makes request update"
 - `^+ , ^!` means "accepts/rejects update request"
+- `*` means "blocks a field"
+- `**` means "requests a change to a field"
+- `||` separates task trees that remain related
 
 ## Bug Set 1
 

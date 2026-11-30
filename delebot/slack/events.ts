@@ -16,6 +16,7 @@ import {
   rememberCollaborationConfirmation,
   rememberRequestConfirmation,
   requestTaskAction,
+  requestTaskFields,
   respondToCollaboration,
   respondToTaskAction,
 } from "../tasks/participation.ts";
@@ -181,7 +182,7 @@ export async function handleMessage(
     store: NotificationStore;
     context?: NotificationContext;
   },
-  resetDatabase?: () => Promise<{ tasks: number; notifications: number }>,
+  resetDatabase?: (userId: string) => Promise<{ tasks: number; notifications: number }>,
   dmContexts?: DmContexts,
   displays?: TaskDisplays,
 ): Promise<MessageResult> {
@@ -271,10 +272,10 @@ export async function handleMessage(
       replies = ["Database reset is not configured."];
     } else {
       try {
-        const result = await resetDatabase();
+        const result = await resetDatabase(event.user_id);
         shownTaskIds = [];
         replies = [
-          `Task database reset: deleted ${result.tasks} task records and ${result.notifications} assignment records. Existing Slack messages remain.`,
+          `Deleted ${result.tasks} task records and cleared ${result.notifications} assignment records. Open task cards and requests were updated.`,
         ];
       } catch {
         replies = [
@@ -297,7 +298,7 @@ export async function handleMessage(
     command.kind === "delete" || command.kind === "response" ||
     command.kind === "print" ||
     command.kind === "collaborate" || command.kind === "collaboration-response" ||
-    command.kind === "approval-response"
+    command.kind === "approval-response" || command.kind === "field-request"
   ) {
     if (!repository || !teamDirectory) {
       return { error: "Task storage and team membership must be configured." };
@@ -537,7 +538,15 @@ export async function handleMessage(
             ? command.requestId ?? uniqueRequest(target, command.kindOfAction)
             : undefined;
           approvalResponseId = approvalRequestId;
-          const result = command.kind === "collaborate"
+          const result = command.kind === "field-request"
+            ? await requestTaskFields(
+              target,
+              command.fields,
+              context,
+              repository,
+              access,
+            )
+            : command.kind === "collaborate"
             ? await inviteCollaborators(
               target,
               command.users,
@@ -614,6 +623,8 @@ export async function handleMessage(
             acknowledgement = `Collaboration ${command.accept ? "accepted" : "rejected"}`;
           } else if (command.kind === "collaborate") {
             acknowledgement = "Collaboration requested";
+          } else if (command.kind === "field-request") {
+            acknowledgement = "Field change requested";
           } else if (
             command.kind === "update" && acknowledgement === "No fields changed" &&
             (command.patch.assignees !== undefined ||
@@ -781,7 +792,12 @@ export async function handleMessage(
           task,
           updateNotice && !requestConfirmationId &&
             (task.deleted ||
-              !["collaborate", "collaboration-response", "approval-response"].includes(
+              ![
+                "collaborate",
+                "collaboration-response",
+                "approval-response",
+                "field-request",
+              ].includes(
                 command.kind,
               ))
             ? {
@@ -1187,7 +1203,23 @@ export default SlackFunction(MessageFunction, async ({ inputs, client, event }) 
     }
     const repository = new SlackTaskRepository(client);
     const directory = new SlackTeamDirectory(client);
+    const displays = taskDisplays(client);
+    const notificationStore = new SlackNotificationStore(client);
     let delegationReady: Promise<string> | undefined;
+    const notificationContext: NotificationContext = {
+      prepareInteractivity: async () => {
+        await (delegationReady ??= delegationEndpoint(client));
+      },
+      loadTask: (id) => repository.findById(id),
+      rememberTask: async (channel, ts, user, id) => {
+        const store = new SlackDmContexts(client);
+        await store.save(channel, ts, user, [id], "invitation");
+        await store.save(channel, ts, "*", [id], "context");
+        await store.save(channel, "latest", user, [id]);
+      },
+      executionId: event.function_execution_id,
+      loadAccess: taskAccessLoader(client),
+    };
     const result = await handleMessage(
       inputs,
       client,
@@ -1195,29 +1227,64 @@ export default SlackFunction(MessageFunction, async ({ inputs, client, event }) 
       directory,
       {
         client,
-        store: new SlackNotificationStore(client),
-        context: {
-          prepareInteractivity: async () => {
-            await (delegationReady ??= delegationEndpoint(client));
-          },
-          loadTask: (id) => repository.findById(id),
-          rememberTask: async (channel, ts, user, id) => {
-            const store = new SlackDmContexts(client);
-            await store.save(channel, ts, user, [id], "invitation");
-            await store.save(channel, ts, "*", [id], "context");
-            await store.save(channel, "latest", user, [id]);
-          },
-          executionId: event.function_execution_id,
-          loadAccess: taskAccessLoader(client),
-        },
+        store: notificationStore,
+        context: notificationContext,
       },
-      () => resetTaskDatabase(client),
+      (userId) =>
+        resetTaskDatabase(client, async (id) => {
+          const current = await repository.findById(id);
+          if (!current) return;
+          const deleted = current.deleted
+            ? current
+            : { ...current, deleted: true, deletedBy: userId };
+          if (!current.deleted) await repository.save(deleted);
+          if (deleted.participation) {
+            const requests = await notifyParticipation(
+              deleted,
+              undefined,
+              client as ParticipationClient,
+              notificationContext,
+              repository,
+            );
+            if (requests.failed.length) {
+              throw new Error("Cannot close all task requests.");
+            }
+          }
+          const assignments = await notifyTaskAssignments(
+            deleted,
+            undefined,
+            client as NotificationClient,
+            notificationStore,
+            notificationContext,
+          );
+          if (assignments.failed.length) {
+            throw new Error("Cannot close all task invitations.");
+          }
+          const failedDisplays = await displays.refresh(deleted, {
+            eventKey: `delete-all:${deleted.id}`,
+            text: `${taskTitle(deleted)}\n\n🗑️ Deleted by <@${
+              deleted.deletedBy ?? userId
+            }>.`,
+            sourceChannel: deleted.channelId,
+            sourceThread: deleted.threadTs,
+            directMessage: true,
+            actorId: userId,
+          });
+          if (failedDisplays) throw new Error("Cannot update all task displays.");
+        }),
       new SlackDmContexts(client),
-      taskDisplays(client),
+      displays,
     );
     if (result.interactive) return { completed: false };
     return "outputs" in result ? { outputs: result.outputs } : { error: result.error };
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "task_workflow_handler_failed",
+        errorType: error instanceof Error ? error.name : "unknown",
+        frames: error instanceof Error ? error.stack?.split("\n").slice(1, 5) : undefined,
+      }),
+    );
     return {
       error: "Slack could not be reached. Check the app's workflow activity log.",
     };

@@ -5,7 +5,7 @@ import {
   effectiveTaskViewPerms,
   isTaskAssignees,
 } from "./access.ts";
-import type { Task, TaskAccess } from "./models.ts";
+import { type Task, TASK_FIELDS, type TaskAccess, type TaskField } from "./models.ts";
 import type { TaskRepository } from "./repository.ts";
 import {
   mutationKey,
@@ -31,8 +31,15 @@ export interface TaskActionRequest {
   confirmations?: Array<{ channelId: string; messageTs: string; userId: string }>;
 }
 
+export interface TaskFieldRequest {
+  requestedBy: string;
+  fields: TaskField[];
+  status: "pending" | "approved" | "cancelled";
+  eventKey: string;
+}
+
 export interface ParticipationDelivery {
-  kind: "collaboration" | "approval";
+  kind: "collaboration" | "approval" | "field";
 
   recipients: string[];
   reference: string;
@@ -54,6 +61,7 @@ export interface ParticipationBinding {
 export interface TaskParticipation {
   collaborators: Record<string, CollaborationInvitation>;
   requests: Record<string, TaskActionRequest>;
+  fieldRequests?: Record<string, TaskFieldRequest>;
   deliveryEvents: Record<string, ParticipationDelivery>;
   completedExecutions?: string[];
 }
@@ -75,6 +83,18 @@ export function parseParticipation(value: unknown): TaskParticipation {
     !record(value.deliveryEvents)
   ) {
     throw new Error("Invalid task participation metadata.");
+  }
+  const fieldRequests = value.fieldRequests === undefined ? {} : value.fieldRequests;
+  if (!record(fieldRequests)) throw new Error("Invalid task field requests.");
+  for (const [id, entry] of Object.entries(fieldRequests)) {
+    if (
+      !isKey(id) || !record(entry) || !isUser(entry.requestedBy) ||
+      !isKey(entry.eventKey) ||
+      !["pending", "approved", "cancelled"].includes(entry.status as string) ||
+      !Array.isArray(entry.fields) || !entry.fields.length ||
+      !entry.fields.every((field) => TASK_FIELDS.includes(field as TaskField)) ||
+      new Set(entry.fields).size !== entry.fields.length
+    ) throw new Error("Invalid task field request.");
   }
   if (
     value.completedExecutions !== undefined &&
@@ -123,7 +143,7 @@ export function parseParticipation(value: unknown): TaskParticipation {
   for (const [id, entry] of Object.entries(value.deliveryEvents)) {
     if (
       !isKey(id) || !record(entry) ||
-      !["collaboration", "approval"].includes(entry.kind as string) ||
+      !["collaboration", "approval", "field"].includes(entry.kind as string) ||
       !isTaskAssignees(entry.recipients) || !entry.recipients.length ||
       new Set(entry.recipients).size !== entry.recipients.length ||
       !isKey(entry.reference)
@@ -136,6 +156,9 @@ export function parseParticipation(value: unknown): TaskParticipation {
     ) throw new Error("Invalid participation workspace.");
     if (entry.kind === "approval" && !Object.hasOwn(value.requests, entry.reference)) {
       throw new Error("Invalid approval delivery reference.");
+    }
+    if (entry.kind === "field" && !Object.hasOwn(fieldRequests, entry.reference)) {
+      throw new Error("Invalid field request delivery reference.");
     }
     if (
       entry.kind === "collaboration" && entry.recipients.some((user) => !isUser(user))
@@ -177,13 +200,16 @@ export function parseParticipation(value: unknown): TaskParticipation {
       }
     }
   }
-  return structuredClone(value) as unknown as TaskParticipation;
+  return {
+    ...structuredClone(value) as unknown as TaskParticipation,
+    fieldRequests: structuredClone(fieldRequests) as Record<string, TaskFieldRequest>,
+  };
 }
 
 function metadata(task: ParticipatingTask): TaskParticipation {
   return task.participation
     ? parseParticipation(task.participation)
-    : { collaborators: {}, requests: {}, deliveryEvents: {} };
+    : { collaborators: {}, requests: {}, fieldRequests: {}, deliveryEvents: {} };
 }
 
 function authorizeViewer(
@@ -302,6 +328,65 @@ export function taskActionApprovers(task: ParticipatingTask): string[] {
   const principals = task.editPerms ??
     effectiveTaskViewPerms({ ...task, viewPerms: undefined });
   return isTaskAssignees(principals) ? [...new Set(principals)] : [];
+}
+
+async function requestTaskFieldsUnlocked(
+  task: ParticipatingTask,
+  fields: TaskField[],
+  context: TaskContext,
+  repository: TaskRepository,
+  access: TaskAccess,
+): Promise<MutationResult> {
+  const key = authorizeViewer(task, context, access);
+  if (task.appliedEvents?.includes(key)) return { task, updated: false };
+  if (canManageTask(task, access)) {
+    throw new TaskCommandError(
+      "You already have access to change these fields directly.",
+    );
+  }
+  const requested = [...new Set(fields)];
+  if (
+    !requested.length || requested.some((field) => !TASK_FIELDS.includes(field)) ||
+    requested.some((field) => !task.blockedFields?.includes(field))
+  ) {
+    throw new TaskCommandError("Request changes only to fields currently blocked.");
+  }
+  const recipients = taskActionApprovers(task).filter((id) => id !== "all");
+  if (!recipients.length) {
+    throw new TaskCommandError(
+      "No eligible access holders could be identified for this field request.",
+    );
+  }
+  const participation = metadata(task);
+  participation.fieldRequests ??= {};
+  participation.fieldRequests[key] = {
+    requestedBy: context.userId,
+    fields: requested,
+    status: "pending",
+    eventKey: key,
+  };
+  participation.deliveryEvents[key] = { kind: "field", recipients, reference: key };
+  const next: ParticipatingTask = {
+    ...task,
+    participation,
+    appliedEvents: [...task.appliedEvents ?? [], key],
+  };
+  await repository.save(next);
+  return { task: next, updated: true };
+}
+
+export async function requestTaskFields(
+  task: ParticipatingTask,
+  fields: TaskField[],
+  context: TaskContext,
+  repository: TaskRepository,
+  access: TaskAccess,
+): Promise<MutationResult> {
+  return await freshMutation(
+    task,
+    repository,
+    (current) => requestTaskFieldsUnlocked(current, fields, context, repository, access),
+  );
 }
 
 async function requestTaskActionUnlocked(

@@ -2,6 +2,7 @@ import { SlackTaskRepository } from "../delebot/tasks/repository.ts";
 import { SlackTaskDisplays, taskDisplays } from "../delebot/slack/task_displays.ts";
 import { createTask, respondToAssignment } from "../delebot/tasks/service.ts";
 import { assert, MemoryTaskRepository } from "./task_fixtures.ts";
+import { formatTask } from "../delebot/slack/messages.ts";
 import {
   ASSIGNMENT_ACCEPT,
   ASSIGNMENT_DELEGATE,
@@ -119,6 +120,19 @@ Deno.test("display refresh removes revoked private copies and marks deleted task
         entry.text.includes("Deleted.")
       ),
   );
+});
+
+Deno.test("task descriptions omit blocked fields and do not reveal the blocked-field list", async () => {
+  const f = await fixture();
+  const text = formatTask({
+    ...f.task,
+    blockedFields: ["links", "priority", "description"],
+  });
+  assert(!text.includes("*Links:*"));
+  assert(!text.includes("*Priority:*"));
+  assert(!text.includes("*Description:*"));
+  assert(!text.includes("Blocked fields"));
+  assert(text.includes("*Assignees:*"));
 });
 
 Deno.test("message-update failures are counted so callers cannot falsely claim every copy refreshed", async () => {

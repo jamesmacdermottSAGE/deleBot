@@ -139,6 +139,13 @@ Deno.test("task persistence maps every field and uses the source message as its 
   assert(gets[0].id === original.id);
 });
 
+Deno.test("custom due-date descriptions persist unchanged", async () => {
+  const { repository } = fixture();
+  const original = task({ dueDate: "tomorrow" });
+  await repository.save(original);
+  assert((await repository.findById(original.id))?.dueDate === "tomorrow");
+});
+
 Deno.test("exact task-number text survives Slack integer rounding across reload and save", async () => {
   const { repository, rows } = fixture();
   const original = task({ number: 4099515726530997 });
@@ -292,7 +299,7 @@ Deno.test("corrupt persisted rows are rejected instead of becoming partial tasks
       { priority: 0 },
       { priority: 1.5 },
       { number: 0 },
-      { due_date: "2026-02-30" },
+      { due_date: 42 },
       { created_at: "invalid" },
       { status: "unknown" },
       { id: "unexpected" },

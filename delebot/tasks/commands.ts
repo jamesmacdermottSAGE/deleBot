@@ -37,7 +37,7 @@ export interface TaskPatch {
 export const TASK_CREATE_USAGE = [
   "Use print in a task's thread to reprint its latest details, or 123 print elsewhere. Thread edits use short confirmations and update existing cards automatically.",
   "💬 *Create:* `task Name` in your DM with DeleBot; no bot mention needed. In a channel, start with @DeleBot. A name is required; other fields are optional and tasks start unassigned. Example: `task Review PRs assign @person @team p 1 due 6/11/26`.",
-  "*Fields:* `assign @person @team`, `desc text`, `p 1` (highest) through `p 5`, `due 6/11/26` (day/month/year), `link https://…`, `jira https://…`, `github https://…`, and `access @person @team` or `access all`.",
+  "*Fields:* `assign @person @team`, `desc text`, `p 1` (highest) through `p 5`, `due 6/11/26` (day/month/year) or custom text such as `due tomorrow`, `link https://…`, `jira https://…`, `github https://…`, and `access @person @team` or `access all`.",
   "*Assignments:* `assign @person @team` adds assignees, `assign me` (or `assign -`) assigns yourself and accepts automatically; assigning your own team stays pending, and `assign all` replaces specific assignees with everyone. Select people from Slack's @ menu; type `teams` to find team handles you can type directly. Assigning a team sends each current member who can view the task an invitation DM; overlapping recipients receive one invitation per assignment event. Assigning all does not send invitations to everyone.",
   "*Respond and delegate:* reply with `accept`, `reject`, `delegate @person @team`, or use the Accept / Reject / Delegate buttons. A number also works, e.g. `123 accept`. Assignment status: ⏳ pending, ✅ accepted, ❌ rejected, ↪️ delegated. Delegation changes only your branch; siblings stay pending. A squad snapshots its members when invited and returns only after every member's branch rejects. Returns unwind one delegator at a time; the creator receives a distinct return message with Accept / Delete / Delegate choices. One acceptance selects the single owner and closes all competing invitations with an accepted-by message. Other people cannot claim an owned task. Access holders can reassign it; only the owner can delegate its branch further.",
   "Links, Jira links and GitHub links are separate fields. Repeat a field to add links. `edit jira https://…` replaces that field; `delete jira github` clears those fields.",
@@ -45,12 +45,13 @@ export const TASK_CREATE_USAGE = [
   "*Clear:* `delete due p desc` clears only those fields. `delete` alone deletes the task. A task must keep its name.",
   "*Delegate dialog:* select people and teams from the pickers; at least one recipient is required (up to 20). The optional note is sent with their invitations and omitted when blank.",
   "*Space:* `space` prints a large visual separator in your DM.",
-  "*Block fields:* `block p due desc` restricts those fields to Access holders. `unblock p` removes that restriction. Blocking or unblocking requires Access; accepted owners and collaborators can still edit other fields.",
+  "*Block and request fields:* `block p due desc` restricts those fields to Access holders; `unblock p` removes a restriction. Use `requests link due` to ask everyone in Access to change blocked fields. Access holders receive a DM and can unblock or change the fields.",
   "*Complete:* `complete` completes a task. `incomplete` (or `reopen`) requests reopening it when you lack Access. Reply in the task's thread or specify its number, e.g. `123 complete`. Bare complete also works after selecting a single task; if several tasks were shown, use a thread or number. Numbers are automatic and non-consecutive.",
   "*Access:* `access me` adds yourself; `edit access me` replaces Access with yourself. `access @person @team` adds people allowed to complete or delete the task; `edit access @person` replaces that policy. Access starts with the creator only. Use `access all` for everyone. The creator, accepted assignee, accepted collaborators, and anyone with Access can edit task details. Access changes additionally require being the creator or a current Access holder. A viewer without Access using complete, incomplete, or delete sends a request to access holders; they approve/decline using its buttons, or `approve complete`, `approve incomplete`, `approve delete`, or the matching `deny` command in the task thread. Add an optional explanation, e.g. `deny reopen More testing is needed`. `viewPerms` separately controls visibility; assignments never grant private viewing permission.",
   "*Collaborate:* the accepted owner can use `collab @person` to send a separate collaboration invitation. Recipients use its buttons or `collab accept` / `collab reject` in the task thread. `ls collab` lists accepted collaborations; collaborators are not assignees.",
   "*List:* `ls me` includes your direct and current team assignments; `ls @person` shows direct assignments and `ls @team` shows team assignments. Each task arrives as a separate DM message. Reply to its thread to update it. Run `ls ?` for all filters or `?` for a brief introduction.",
   "Quote names and descriptions containing field words. In a new task use fields directly instead of edit. New assignees who can access the task receive an invitation DM. Temporary development reset: `delete all` clears every saved task and assignment record.",
+  "*Flow notation:* `*` blocks a field, `**` requests a change to a field, and `||` separates task trees that remain related.",
 ].join("\n\n");
 
 export const TASK_LIST_USAGE = [
@@ -72,6 +73,7 @@ export type TaskCommand =
   | { kind: "space" }
   | { kind: "collaborate"; number?: number; users: string[] }
   | { kind: "collaboration-response"; number?: number; accept: boolean; note?: string }
+  | { kind: "field-request"; number?: number; fields: TaskField[] }
   | {
     kind: "approval-response";
     number?: number;
@@ -141,7 +143,9 @@ export function parseDueDate(value: string): string | undefined {
 }
 
 export function formatDueDate(value: string): string {
-  const [year, month, day] = value.split("-");
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return value;
+  const [, year, month, day] = match;
   return `${Number(day)}/${Number(month)}/${year}`;
 }
 
@@ -432,11 +436,11 @@ function parsePatch(tokens: Token[], start: number): TaskPatch | string {
       case "due": {
         const dueDate = value === "-"
           ? null
-          : values.length === 1
-          ? parseDueDate(value)
+          : values.length
+          ? parseDueDate(value) ?? value
           : undefined;
         if (dueDate === undefined) {
-          return "Use a valid due date in day/month/year format, e.g. due 6/11/26, or due - to clear it.";
+          return "After due, enter a date or description such as tomorrow, or use due - to clear it.";
         }
         if (target.dueDate !== undefined && target.dueDate !== dueDate) {
           return "Use one due date per command; conflicting repeated dates are not allowed.";
@@ -799,6 +803,45 @@ export function parseTaskCommand(text: string): TaskCommand {
     };
   }
   if (/^delete\s+all$/i.test(command)) return { kind: "reset" };
+  const fieldRequest = /^(?:(\d+)\s+)?requests\s+([\s\S]+)$/i.exec(command);
+  if (fieldRequest) {
+    const number = fieldRequest[1] ? numberValue(fieldRequest[1]) : undefined;
+    if (fieldRequest[1] && !number) return invalid("Use a valid task number.");
+    const aliases: Record<string, TaskField> = {
+      name: "name",
+      assign: "assignees",
+      assignee: "assignees",
+      assignees: "assignees",
+      desc: "description",
+      describe: "description",
+      description: "description",
+      p: "priority",
+      priority: "priority",
+      due: "dueDate",
+      duedate: "dueDate",
+      link: "links",
+      links: "links",
+      jira: "jiraLinks",
+      jiralinks: "jiraLinks",
+      github: "githubLinks",
+      githublinks: "githubLinks",
+      complete: "completed",
+      completed: "completed",
+      viewperms: "viewPerms",
+      access: "editPerms",
+      editperms: "editPerms",
+    };
+    const words = fieldRequest[2].trim().split(/[\s,]+/);
+    const fields = words.map((word) => aliases[word.toLowerCase()]);
+    if (!words.length || fields.some((field) => !field)) {
+      return invalid("Choose fields to request, e.g. requests link due.");
+    }
+    return {
+      kind: "field-request",
+      ...(number ? { number } : {}),
+      fields: [...new Set(fields as TaskField[])],
+    };
+  }
   const blocking = /^(?:(\d+)\s+)?(block|unblock)(?:\s+([\s\S]+))?$/i.exec(command);
   if (blocking) {
     const number = blocking[1] ? numberValue(blocking[1]) : undefined;
