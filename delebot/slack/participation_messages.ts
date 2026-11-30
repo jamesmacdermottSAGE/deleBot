@@ -1,8 +1,9 @@
 import { delegationEndpoint, dispatchDelegation } from "./delegation_dispatch.ts";
-import { taskTitle } from "./messages.ts";
+import { queueMessageAction } from "./action_feedback.ts";
+import { messageSections, taskTitle } from "./messages.ts";
 import { canAccessTask, canManageTask } from "../tasks/access.ts";
 import type { Task, TaskAccess } from "../tasks/models.ts";
-import { withKeyLock } from "../tasks/mutation.ts";
+import { TaskLockTimeoutError, withKeyLock } from "../tasks/mutation.ts";
 import {
   parseParticipation,
   type ParticipationBinding,
@@ -31,11 +32,15 @@ export const COLLAB_ACCEPT = "delebot_collab_accept";
 export const COLLAB_REJECT = "delebot_collab_reject";
 export const REQUEST_APPROVE = "delebot_request_approve";
 export const REQUEST_REJECT = "delebot_request_reject";
+export const COLLAB_REJECT_REASON = "delebot_collab_reject_reason";
+export const REQUEST_REJECT_REASON = "delebot_request_reject_reason";
 export const PARTICIPATION_ACTION_IDS = [
   COLLAB_ACCEPT,
   COLLAB_REJECT,
   REQUEST_APPROVE,
   REQUEST_REJECT,
+  COLLAB_REJECT_REASON,
+  REQUEST_REJECT_REASON,
 ];
 
 export interface ParticipationClient extends NotificationClient {
@@ -79,7 +84,9 @@ function reference(value: string): ActionReference | undefined {
       typeof ref.eventKey === "string" && ref.eventKey.length <= 400 &&
       /^[UW][A-Z0-9]+$/.test(ref.recipientId) && /^[a-f0-9-]{36}$/.test(ref.bindingId)
     ) return ref;
-  } catch { /* Invalid controls reveal no task contents. */ }
+  } catch {
+    return undefined;
+  }
 }
 function blocks(
   task: Task,
@@ -96,7 +103,7 @@ function blocks(
     bindingId: binding.id,
   });
   return [
-    { type: "section", text: { type: "mrkdwn", text } },
+    ...messageSections(text),
     {
       type: "actions",
       elements: [
@@ -121,6 +128,14 @@ function blocks(
               ? "Reject collaboration"
               : "Reject request",
           },
+          value,
+        },
+        {
+          type: "button",
+          action_id: delivery.kind === "collaboration"
+            ? COLLAB_REJECT_REASON
+            : REQUEST_REJECT_REASON,
+          text: { type: "plain_text", text: "Reject with reason…" },
           value,
         },
       ],
@@ -220,7 +235,6 @@ async function accessFor(
   return access;
 }
 
-/** Delivery and retries are serialized with all task mutations and carry stable Slack send IDs. */
 export async function notifyParticipation(
   task: ParticipatingTask,
   workspaceId: string | undefined,
@@ -371,21 +385,26 @@ export async function notifyParticipation(
             }
             continue;
           }
+          const previousStatus = binding.status;
           binding.status = nextStatus;
           const visible = canAccessTask({ ...current, deleted: false }, access);
           const text = !visible
             ? "This task is no longer available."
             : delivery.kind === "approval" && request
-            ? requestStatusText(current, request)
+            ? requestStatusText(current, request) +
+              (request.status === "rejected" && request.resolvedBy === userId
+                ? "\n\nYou rejected this request."
+                : "")
             : `${taskTitle(current)}\n\n${
               nextStatus === "accepted" ? "✅" : "❌"
-            } Collaboration ${nextStatus}.${
+            } Collaboration ${nextStatus}${nextStatus === "rejected" ? " by you" : ""}.${
               current.participation.collaborators[userId]?.rejectionNote
                 ? `\n\n*Reason:* ${
                   escape(current.participation.collaborators[userId].rejectionNote!)
                 }`
                 : ""
             }`;
+          if (previousStatus === nextStatus && binding.renderedText === text) continue;
           const updated = await client.chat.update({
             channel: binding.channelId,
             ts: binding.messageTs,
@@ -395,7 +414,12 @@ export async function notifyParticipation(
           if (
             !updated.ok &&
             !["message_not_found", "message_not_modified"].includes(updated.error ?? "")
-          ) failed.add(userId);
+          ) {
+            failed.add(userId);
+            binding.status = previousStatus;
+            continue;
+          }
+          binding.renderedText = text;
           try {
             if (visible && context.rememberTask && !binding.contextSaved) {
               await context.rememberTask(
@@ -449,8 +473,6 @@ export async function notifyParticipation(
             executionId: context.executionId ?? "commands",
             status: "pending",
           };
-          // Failed unsent invitations move to the execution that actually posts
-          // the retry; its Slack buttons must bind to that live execution.
           if (context.executionId) binding.executionId = context.executionId;
           delivery.deliveries[userId] = binding;
           await repository.save(current);
@@ -496,8 +518,28 @@ export async function notifyParticipation(
   });
 }
 
-/** Bind response buttons to the exact person, task, message, event and execution. */
 export async function handleParticipationAction(
+  action: ParticipationAction,
+  dependencies: ParticipationDependencies,
+): Promise<{ ok: boolean; error?: string; interactive?: boolean }> {
+  const ref = reference(action.value);
+  if (!ref) return { ok: false, error: "This control is not available." };
+  try {
+    return await withKeyLock(
+      `response:${ref.taskId}`,
+      () => handleParticipationActionUnlocked(action, dependencies),
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof TaskLockTimeoutError
+        ? error.message
+        : "I could not load this request. Please retry.",
+    };
+  }
+}
+
+async function handleParticipationActionUnlocked(
   action: ParticipationAction,
   dependencies: ParticipationDependencies,
 ): Promise<{ ok: boolean; error?: string; interactive?: boolean }> {
@@ -594,6 +636,8 @@ export async function handleParticipationAction(
               ),
               sourceChannel: action.channelId,
               sourceThread: action.messageTs,
+              directMessage: true,
+              actorId: action.userId,
             }
             : undefined,
         );
@@ -675,12 +719,12 @@ export async function handleParticipationAction(
 
 export const PARTICIPATION_REJECT_VIEW = "delebot_participation_reject";
 
-/** Opening a rejection form does not change the request. The worker validates its original binding. */
 export async function participationBlockActionHandler(
   { body, action, client }:
     import("deno-slack-sdk/functions/interactivity/types.ts").ActionContext<
       Record<string, unknown>
     >,
+  dispatch = dispatchDelegation,
 ) {
   const raw = action as unknown as {
     action_id: string;
@@ -699,7 +743,10 @@ export async function participationBlockActionHandler(
   };
   try {
     const workerUrl = await delegationEndpoint(client);
-    if ([COLLAB_REJECT, REQUEST_REJECT].includes(submitted.actionId)) {
+    if ([COLLAB_REJECT_REASON, REQUEST_REJECT_REASON].includes(submitted.actionId)) {
+      submitted.actionId = submitted.actionId === COLLAB_REJECT_REASON
+        ? COLLAB_REJECT
+        : REQUEST_REJECT;
       const opened = await client.views.open({
         interactivity_pointer: body.interactivity.interactivity_pointer,
         view: {
@@ -708,7 +755,10 @@ export async function participationBlockActionHandler(
           title: { type: "plain_text", text: "Reject request" },
           submit: { type: "plain_text", text: "Reject" },
           close: { type: "plain_text", text: "Cancel" },
-          private_metadata: JSON.stringify({ action: submitted, workerUrl }),
+          private_metadata: JSON.stringify({
+            action: submitted,
+            workerUrl,
+          }),
           blocks: [{
             type: "input",
             block_id: "rejection_note",
@@ -724,12 +774,23 @@ export async function participationBlockActionHandler(
         },
       });
       if (!opened.ok) throw new Error("Cannot open rejection form.");
-    } else {await dispatchDelegation(
-        workerUrl,
-        { kind: "participation_action", action: submitted },
+    } else {
+      const ref = reference(submitted.value);
+      if (ref?.recipientId !== submitted.userId) throw new Error("Invalid recipient.");
+      await queueMessageAction(
+        client,
         submitted.channelId,
-        submitted.userId,
-      );}
+        submitted.messageTs,
+        body.message as { text?: string; blocks?: MessageBlocks } | undefined,
+        () =>
+          dispatch(
+            workerUrl,
+            { kind: "participation_action", action: submitted },
+            submitted.channelId,
+            submitted.userId,
+          ),
+      );
+    }
   } catch {
     await client.chat.postEphemeral({
       channel: submitted.channelId,
@@ -740,7 +801,7 @@ export async function participationBlockActionHandler(
 }
 
 export async function participationViewSubmissionHandler(
-  { body, view }:
+  { body, view, client }:
     import("deno-slack-sdk/functions/interactivity/types.ts").ViewSubmissionContext<
       Record<string, unknown>
     >,
@@ -754,12 +815,22 @@ export async function participationViewSubmissionHandler(
       action?.userId !== body.user.id ||
       ![COLLAB_REJECT, REQUEST_REJECT].includes(action.actionId) || note.length > 2000
     ) throw new Error("Invalid rejection.");
-    await dispatch(
-      metadata.workerUrl,
-      { kind: "participation_action", action: { ...action, note } },
-      action.channelId,
-      action.userId,
-    );
+    const send = () =>
+      dispatch(
+        metadata.workerUrl,
+        { kind: "participation_action", action: { ...action, note } },
+        action.channelId,
+        action.userId,
+      );
+    if (client) {
+      await queueMessageAction(
+        client,
+        action.channelId,
+        action.messageTs,
+        metadata.message,
+        send,
+      );
+    } else await send();
     return { response_action: "clear" as const };
   } catch {
     return {

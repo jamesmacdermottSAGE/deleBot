@@ -2,11 +2,14 @@
 
 ## Index
 
-- [Key](#key)
-- [Bug Set 1](#bug-set-1)
-- [Bug Set 2](#bug-set-2)
-- [Bug Set 3](#bug-set-3)
-- [Bug Set 4](#bug-set-4)
+- [Bug Sets](#bug-sets)
+  - [Index](#index)
+  - [Key](#key)
+  - [Bug Set 1](#bug-set-1)
+  - [Bug Set 2](#bug-set-2)
+  - [Bug Set 3](#bug-set-3)
+  - [Bug Set 4](#bug-set-4)
+  - [Bug Set 5](#bug-set-5)
 
 ## Key
 
@@ -145,3 +148,47 @@
 - Add priority emojis: two exclamation mark emojis for `p1`, one for `p2`, and none for other priority values.
 - Shorten the README substantially and remove comments from files.
 - (Follow-up to Bug Set 3) When a task assigned to two people is rejected by both, show the second person's rejection in the original creation thread before continuing the usual bounceback procedure. The first person's rejection currently appears; the second person's does not.
+
+## Bug Set 5
+
+- Don't send the person who deletes a task a DM confirming its deletion; only notify users who did not initiate the deletion. Apply the same rule to amendments: don't notify the person who made the amendment, but continue notifying other affected users. This should also apply to `delete all`.
+- Support sending messages without notifications. For example, users should not be notified when they run the `space` command.
+- Remove due-date validation so users can enter custom due dates such as "tomorrow".
+- Investigate tasks created in quick succession not being confirmed. For `x -> y(t1,t2)`, `t2` sometimes does not come through and its creation thread displays "I couldn't confirm that the changes were saved. Check the task before trying again." No server-side errors were reported, and the issue could not be reproduced on a second attempt; it may be timing-related.
+- Ensure `delete all` and regular delete responses close and update all open requests. For example, after `x -> y | x^(delete)`, `y` should no longer be able to accept or reject the request.
+- Spend additional time investigating this task-transaction error:
+
+  ```text
+  Your response was saved, but some assignment messages could not be delivered or updated. Retry this response, or update the task to retry delivery.
+  ```
+
+- Ensure `delete all` notifies assigned users who did not run the command that their task was deleted by the user who ran it, matching regular deletion behavior.
+- Investigate this error when submitting a collaboration request with a reason:
+
+  ```text
+  2026-11-17 11:57:15 [info] [Datastore:tasks] (Trace=Tr0CJK6BSR0U) Datastore get succeeded with 'id: D0CE9CA5MV3:1794916521.391629'
+  2026-11-17 11:57:15 [error] [Fn0CE0CG6C0M] (Trace=Tr0CJK6BSR0U) Function 'Handle a DeleBot task command' (app function) failed
+          Slack could not be reached. Check the app's workflow activity log.
+  2026-11-17 11:57:15 [error] [Wf0CE5FQ82CS] (Trace=Tr0CJK6BSR0U) Workflow step 'Handle a DeleBot task command' failed
+  2026-11-17 11:57:15 [error] [Wf0CE5FQ82CS] (Trace=Tr0CJK6BSR0U) Workflow 'DeleBot replies' failed
+          Slack could not be reached. Check the app's workflow activity log.
+  2026-11-17 11:57:16 [error] [Fn0CDQA0AD71] (Trace=Tr0CJK6BSR0U) Function 'DeleBot replies' (workflow function) failed
+          Slack could not be reached. Check the app's workflow activity log.
+  ```
+
+- Remove the action buttons from deleted requests and invites; for example, deleted collaboration requests should no longer show Accept or Reject.
+- Send task-update messages only to users who need to know about the update. For `x^(access = x) -> y+`, `y` should not receive an update merely for accepting the invite, and `x` should not receive an update for making the amendment. However, if `x -> (y+,z+) | z^(links)`, notify `x` and `y` that the links changed, since neither was involved in that change.
+- Make the `assign` keyword add assignees rather than replace them. The `edit assign` operation should replace all current assignees with the users specified:
+
+  ```text
+  x -> y+ | x -> z+ = t(y,z)
+  x -> y+ | x^(-> z+) = t(z)
+  ```
+
+- Do not show blocked fields in the task description. For example, if `link` is blocked, omit the `Links:` field; also avoid telling `y` that the field is blocked when `x *(link) -> y+ ^(link)` is run.
+- Add the `requests f` keyword. Users should not be able to directly change blocked fields, but `requests f` should let them request changes to field `f`; send the request to all users with access.
+- Document `*` for blocking fields and `**` for requesting changes to fields.
+- Prevent multiple button actions from being processed. After a user clicks an action such as Delegate or Reject, the button should update immediately and further clicks should be ignored. If an immediate update is not possible, process only the first click and ignore subsequent clicks. For example, opening and closing the delegation page after clicking Reject should not cause the rejection to be processed unexpectedly.
+- Keep deletion notifications current and avoid stacking consecutive duplicate notifications for the same task. For the sequence `t1,t2,t1,t1,t1,t2,t1,t1,t1,t1`, if `t1` is deleted, the notifications should be `t1 DELETED, t2, t1 DELETED, t2, t1 DELETED`, rather than a deletion message for every occurrence. Update existing notifications instead of sending a new message each time a task is deleted.
+- Add `||` to the documentation to separate task trees that are still related to one another.
+- For `x^(name = 't') || x^(name = 't')`, the second tree is not accepted. The bot reports that the task already exists and then displays the task, whether the user is editing a task to use an existing name or creating a task with an existing name.

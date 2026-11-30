@@ -1,6 +1,5 @@
 import { DefineDatastore, Schema } from "deno-slack-sdk/mod.ts";
 
-/** One row per source message; task numbers are display references, not primary keys. */
 export const TasksDatastore = DefineDatastore({
   name: "tasks",
   primary_key: "id",

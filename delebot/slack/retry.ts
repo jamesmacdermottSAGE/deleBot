@@ -1,4 +1,3 @@
-/** Retry only a failed Slack call, never a task mutation or an uncertain message send. */
 export async function retrySlack<T extends { ok: boolean; error?: string }>(
   operation: string,
   call: () => Promise<T>,

@@ -51,6 +51,9 @@ export interface TaskUpdateNotice {
   sourceChannel: string;
   sourceThread: string;
   notifyNewAssignees?: boolean;
+  directMessage?: boolean;
+  actorId?: string;
+  preserveCreationThread?: boolean;
 }
 export interface TaskDisplays {
   track(
@@ -64,6 +67,9 @@ export interface TaskDisplays {
   refresh(task: Task, notice?: TaskUpdateNotice): Promise<number>;
 }
 interface Client {
+  conversations?: {
+    open(args: { users: string }): Promise<{ ok: boolean; channel?: { id?: string } }>;
+  };
   apps: {
     datastore: {
       get(
@@ -95,7 +101,7 @@ interface Client {
     postMessage?(
       args: {
         channel: string;
-        thread_ts: string;
+        thread_ts?: string;
         text: string;
         client_msg_id: string;
         unfurl_links: boolean;
@@ -167,8 +173,6 @@ export class SlackTaskDisplays implements TaskDisplays {
     });
   }
   private async refreshUnlocked(task: Task, notice?: TaskUpdateNotice): Promise<number> {
-    // Conversation context also references interactive invitations. Identify those
-    // before recovering old cards, so card refreshes can never strip their controls.
     const invitations = new Map<
       string,
       { batch: NotificationBatch; invitation: AssignmentInvitation }
@@ -223,8 +227,6 @@ export class SlackTaskDisplays implements TaskDisplays {
       }
       if (notificationCursor) notificationCursors.add(notificationCursor);
     } while (notificationCursor);
-    // Enterprise DM metadata may omit context_team_id. Delivery already saved
-    // the verified source workspace; use it again when refreshing invitations.
     const workspaceId = [...invitations.values()].find(({ batch }) => batch.workspaceId)
       ?.batch.workspaceId;
     const rows: Record<string, unknown>[] = [];
@@ -251,8 +253,6 @@ export class SlackTaskDisplays implements TaskDisplays {
       if (cursor && cursors.has(cursor)) throw new Error("Repeated display cursor.");
       if (cursor) cursors.add(cursor);
     } while (cursor);
-    // Recover bot cards posted before display tracking was introduced. Context
-    // timestamps also include human commands; Slack refuses edits to those.
     cursor = undefined;
     cursors.clear();
     do {
@@ -325,8 +325,10 @@ export class SlackTaskDisplays implements TaskDisplays {
           ? await loadAccess(row.user_id).catch(() => undefined)
           : await loadAccess(row.user_id);
         const maySeeIdentity = !!access &&
-          canAccessTask({ ...task, deleted: false }, access);
-        const visible = !!access && canAccessTask(task, access);
+          canAccessTask({ ...task, deleted: false }, access) &&
+          (row.channel_id.startsWith("D") || isPublicTask(task));
+        const visible = !!access && canAccessTask(task, access) &&
+          (row.channel_id.startsWith("D") || isPublicTask(task));
         const parts = visible ? splitTaskReply(formatTask(task, access?.teamNames)) : [];
         const text = row.combined
           ? "This task list has changed. Send ls again for current task cards."
@@ -446,8 +448,6 @@ export class SlackTaskDisplays implements TaskDisplays {
           if (!result.ok && result.error !== "message_not_found") failed++;
           continue;
         }
-        // Also repairs invitations whose blocks were removed by the previous
-        // refresh implementation, retaining their original recipient binding.
         const details = assignmentInvitationDetails(
           task,
           invitation.recipientId,
@@ -514,17 +514,60 @@ export class SlackTaskDisplays implements TaskDisplays {
           add(binding.channelId, binding.messageTs, user);
         }
       }
+      if (notice.preserveCreationThread) {
+        const original = {
+          channel: task.channelId,
+          thread: task.threadTs,
+          user: task.createdBy,
+        };
+        if (original.channel.startsWith("D") || isPublicTask(task)) {
+          destinations.set(`${original.channel}:${original.user}:original`, original);
+        }
+      }
+      if (notice.directMessage && this.client.conversations) {
+        const users = new Set([
+          task.createdBy,
+          ...[...destinations.values()].map((d) => d.user),
+          ...Object.keys(task.assignmentResponses ?? {}).filter((id) => /^[UW]/.test(id)),
+          ...Object.keys(task.participation?.collaborators ?? {}),
+          ...(notice.actorId ? [notice.actorId] : []),
+        ]);
+        destinations.clear();
+        for (const user of users) {
+          try {
+            const access = await loadAccess(user);
+            if (
+              access.userId !== user ||
+              !canAccessTask({ ...task, deleted: false }, access)
+            ) continue;
+            const dm = await this.client.conversations.open({ users: user });
+            if (!dm.ok || !dm.channel?.id || !/^D[A-Z0-9]+$/.test(dm.channel.id)) {
+              throw new Error("Cannot open update DM.");
+            }
+            destinations.set(user, { channel: dm.channel.id, thread: "", user });
+          } catch {
+            failed++;
+          }
+        }
+      }
+      const sentDestinations = new Set<string>();
       for (const destination of destinations.values()) {
-        if (newlyInvited.has(destination.user) && !notice.notifyNewAssignees) continue;
         if (
-          destination.channel === notice.sourceChannel &&
+          !notice.directMessage && newlyInvited.has(destination.user) &&
+          !notice.notifyNewAssignees
+        ) continue;
+        if (
+          !notice.directMessage && destination.channel === notice.sourceChannel &&
           destination.thread === notice.sourceThread
         ) continue;
         try {
           const access = await loadAccess(destination.user);
           if (!canAccessTask({ ...task, deleted: false }, access)) continue;
-          const id =
-            `update:${task.id}:${notice.eventKey}:${destination.channel}:${destination.user}`;
+          const destinationKey =
+            `${destination.channel}:${destination.thread}:${destination.user}`;
+          if (sentDestinations.has(destinationKey)) continue;
+          sentDestinations.add(destinationKey);
+          const id = `update:${task.id}:${notice.eventKey}:${destinationKey}`;
           const saved = await retrySlack(
             "task_displays.get",
             () =>
@@ -544,7 +587,7 @@ export class SlackTaskDisplays implements TaskDisplays {
           }-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
           const result = await this.client.chat.postMessage({
             channel: destination.channel,
-            thread_ts: destination.thread,
+            ...(destination.thread ? { thread_ts: destination.thread } : {}),
             text: notice.text,
             client_msg_id: clientId,
             unfurl_links: false,
@@ -559,7 +602,10 @@ export class SlackTaskDisplays implements TaskDisplays {
               "is_archived",
               "restricted_action_read_only_channel",
             ].includes(result.error ?? "")
-          ) continue;
+          ) {
+            if (notice.directMessage) failed++;
+            continue;
+          }
           if (!result.ok || !result.ts) {
             throw new Error(
               `Cannot send task update: ${result.error ?? "missing_timestamp"}`,

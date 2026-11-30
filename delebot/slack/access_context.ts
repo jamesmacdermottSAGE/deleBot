@@ -3,7 +3,6 @@ import type { Task, TaskAccess } from "../tasks/models.ts";
 import { SlackTeamDirectory, type TeamClient, type TeamSnapshot } from "./teams.ts";
 import { resolveWorkspace, type WorkspaceClient } from "./workspace.ts";
 
-/** Cache verified membership only for one incoming command or interaction. */
 export function taskAccessLoader(client: TeamClient & WorkspaceClient) {
   const directory = new SlackTeamDirectory(client);
   const snapshots = new Map<string, Promise<TeamSnapshot>>();

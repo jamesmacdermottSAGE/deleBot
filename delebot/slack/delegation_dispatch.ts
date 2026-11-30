@@ -13,7 +13,6 @@ export function isDelegationEndpoint(value: unknown): value is string {
     /^https:\/\/hooks\.slack\.com\/triggers\/[A-Za-z0-9/_-]+$/.test(value);
 }
 
-/** Created before opening the form, never on its deadline-sensitive submission. */
 export async function delegationEndpoint(client: SlackAPIClient): Promise<string> {
   return await withKeyLock("delegation-dispatch-endpoint", async () => {
     const saved = await client.apps.datastore.get({
@@ -48,7 +47,6 @@ export async function delegationEndpoint(client: SlackAPIClient): Promise<string
   });
 }
 
-/** Await Slack's durable workflow handoff; no detached work survives this handler. */
 export async function dispatchDelegation(
   url: string,
   submission: unknown,

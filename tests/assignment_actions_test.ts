@@ -265,7 +265,7 @@ Deno.test("reject returns a direct assignment to its creator with a fresh invita
   const action = f.action(ASSIGNMENT_REJECT);
   assert((await handleAssignmentAction(action, f.dependencies)).ok);
   assert(f.invitation().invitation.status === "rejected");
-  assert(f.invitation().invitation.messageRemoved);
+  assert(f.invitation().invitation.rejectionNotified);
   assert(f.repository.rows.get(f.task.id)!.assignees.join() === "UCREATOR");
   assert(f.invitation("UCREATOR").invitation.status === "pending");
   assert(f.posts.length === 2 && f.posts[1].channel === "DUCREATOR");
@@ -275,11 +275,13 @@ Deno.test("reject returns a direct assignment to its creator with a fresh invita
   );
   assert(JSON.stringify(f.posts[1].blocks).includes("Delegate"));
   assert(
-    f.deleted.length === 1 && f.deleted[0].channel === "DUALICE" &&
-      f.deleted[0].ts === "10.1",
+    f.deleted.length === 0 && f.updates.some((post) =>
+      post.channel === "DUALICE" &&
+      post.ts === "10.1" && post.text.includes("You rejected this task")
+    ),
   );
   assert((await handleAssignmentAction(action, f.dependencies)).ok);
-  assert(f.deleted.length === 1 && f.completed.length === 0 && f.posts.length === 2);
+  assert(f.deleted.length === 0 && f.completed.length === 0 && f.posts.length === 2);
   assert(
     (await handleAssignmentAction(
       f.action(ASSIGNMENT_ACCEPT, "UCREATOR"),
@@ -994,8 +996,6 @@ Deno.test("serialized Slack stores preserve X to Y to X rejections and creator D
       f.rows.set(batch.id, structuredClone(batch));
     },
   };
-  // Slack reports no-op updates and already-removed messages as errors rather
-  // than returning ok:true as the simpler client does.
   const removed = new Set<string>();
   f.client.chat.delete = (args) => {
     const key = `${args.channel}:${args.ts}`;
@@ -1014,11 +1014,9 @@ Deno.test("serialized Slack stores preserve X to Y to X rejections and creator D
   const submission = await queuedForm(f, "UCREATOR");
   f.dependencies.deliveryExecutionId = "FXDELEGATE";
   assert((await runQueuedDelegation(submission, f.dependencies)).ok);
-  // Delegation directly back to the creator exhausts Y's only branch.
   const returned = (await repository.findById(f.task.id))!;
   assert(returned.assignees.join() === "UCREATOR" && !returned.deleted);
   assert(f.invitation("UCREATOR").invitation.creatorReturn);
-  // Replaying delegation must never consume the returned creator generation.
   assert((await runQueuedDelegation(submission, f.dependencies)).ok);
   assert(!(await repository.findById(f.task.id))!.deleted);
   f.dependencies.deliveryExecutionId = "FXDELETE";

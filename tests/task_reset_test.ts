@@ -44,9 +44,10 @@ Deno.test("reset collects every page of both stores before removing hidden and d
       },
     },
   });
-  assert(queries === 4 && result.tasks === 2 && result.notifications === 1);
+  assert(queries === 8 && result.tasks === 2 && result.notifications === 1);
   assert(
-    deleted.join() === "tasks:hidden,tasks:tombstone,assignment_notifications:invitation",
+    deleted.join() ===
+      "tasks:hidden,tasks:tombstone,assignment_notifications:invitation,task_conversations:invitation,task_displays:invitation",
   );
 });
 

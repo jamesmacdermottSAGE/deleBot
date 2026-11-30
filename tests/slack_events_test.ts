@@ -690,7 +690,6 @@ Deno.test("every filter hides nonmember tasks from an unassigned reader", async 
     repo,
     { userId: event.user_id, teamIds: ["SBACKEND"] },
   );
-  // A noncreator reader is not in backend. A faulty repository cannot bypass access.
   repo.list = () => Promise.resolve([task]);
   for (
     const query of [
@@ -1098,7 +1097,7 @@ Deno.test("print reprints current task details without editing or assigning it",
     repo,
   );
   assert(
-    posts.at(-1)!.text.startsWith("✅ *Print example*") &&
+    posts.at(-1)!.text.startsWith("📝 *Print example*") &&
       posts.at(-1)!.text.includes("updated") &&
       !posts.at(-1)!.text.includes("Current description"),
   );
@@ -1182,7 +1181,6 @@ Deno.test("unassigned users cannot update a restricted task by thread or number"
     repo,
   );
   const task = [...repo.rows.values()][0];
-  // A faulty repository may return inaccessible rows; the service must still deny updates.
   repo.list = () => Promise.resolve([task]);
   for (const command of ["done", `${task.number} done`]) {
     await handleMessage(

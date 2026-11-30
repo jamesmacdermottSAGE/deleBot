@@ -12,11 +12,11 @@ export interface AssignmentTreeNode {
   parentId?: string;
   children: string[];
   status: AssignmentTreeStatus;
-  /** Changes when the same delegator receives a returned assignment. */
+
   generation: number;
   returned?: boolean;
   returnedBy?: string;
-  /** The creator root was explicitly assigned, rather than only a return address. */
+
   explicit?: boolean;
   note?: string;
 }
@@ -94,7 +94,6 @@ function addTargets(
   return invited;
 }
 
-/** The creator is the root of the return stack, rather than a competing assignee. */
 export function createAssignmentTree(
   creatorId: string,
   assignees: string[],
@@ -146,7 +145,6 @@ function live(tree: TaskAssignmentTree, value: AssignmentTreeNode): boolean {
       value.children.some((id) => live(tree, tree.nodes[id])));
 }
 
-/** Keep active squad principals visible while any member's branch is unresolved. */
 export function assignmentTreePrincipals(tree: TaskAssignmentTree): string[] {
   if (tree.deleted) return [];
   if (tree.acceptedBy) return [tree.acceptedBy];
@@ -154,8 +152,6 @@ export function assignmentTreePrincipals(tree: TaskAssignmentTree): string[] {
   for (const value of Object.values(tree.nodes)) {
     if (value.kind === "team" && live(tree, value)) principals.push(value.principalId);
     else if (value.kind === "user" && value.status === "pending") {
-      // Team membership is represented by its group until that member delegates
-      // to a distinct branch or a returned assignment belongs directly to them.
       if (
         !value.parentId || tree.nodes[value.parentId].kind !== "team" || value.returned
       ) principals.push(value.principalId);
@@ -203,7 +199,6 @@ export interface TreeAssignmentResult {
   deleted: boolean;
 }
 
-/** An additive assign command opens new branches without replacing active invitations. */
 export function appendTargetsToAssignmentTree(
   input: TaskAssignmentTree,
   assignees: string[],
@@ -233,7 +228,6 @@ export function appendTargetsToAssignmentTree(
   };
 }
 
-/** Apply to a clone: malformed targets and stale invitations never mutate caller state. */
 export function respondInAssignmentTree(
   input: TaskAssignmentTree,
   decision: TreeAssignmentDecision,
@@ -292,8 +286,6 @@ export function respondInAssignmentTree(
     for (const candidate of candidates) {
       const current = tree.nodes[candidate.id];
       if (decision.kind === "delegate") {
-        // Delegating solely to an ancestor is a rejection of this branch.
-        // Unwind only when the ancestor's other branches have also finished.
         const ancestors = new Set<string>();
         let parent = current.parentId ? tree.nodes[current.parentId] : undefined;
         while (parent) {
@@ -329,7 +321,6 @@ export function respondInAssignmentTree(
   };
 }
 
-/** Validate persisted topology, ownership and invitation generations before use. */
 export function validateAssignmentTree(value: unknown): TaskAssignmentTree {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new AssignmentTreeError("Invalid assignment tree.");
@@ -434,7 +425,6 @@ interface LegacyAssignmentSource {
   >;
 }
 
-/** Preserve known return stacks while older flat records acquire a durable tree. */
 export function seedLegacyAssignmentTree(
   task: LegacyAssignmentSource,
   groups: AssignmentGroupMembers = {},

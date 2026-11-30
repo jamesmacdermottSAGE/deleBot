@@ -1,6 +1,5 @@
 import type { Task } from "../tasks/models.ts";
 
-/** Brief introduction; task ? contains the full creation and delegation guide. */
 export const GREETING = [
   "💬 DM DeleBot directly; no bot mention needed.",
   "*Create:* `task Name assign @person @team p 1 due 6/11/26`. Use `teams` to find team handles.",
@@ -14,12 +13,10 @@ export const GREETING = [
 export const UNKNOWN_COMMAND =
   "I didn't recognise that command. Run `task ?` for full task creation and delegation instructions, or `?` for a brief guide to `task` and `ls`.";
 
-/** Escape Slack control characters in text supplied by people. */
 function escapeText(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-/** A consistent identity for task notices, confirmations, and decisions. */
 export function taskTitle(task: Pick<Task, "number" | "name">): string {
   return `*${escapeText(task.name)}*`;
 }
@@ -101,7 +98,6 @@ function assignees(task: Task, teamNames: Record<string, string>): string {
   return lines.join("\n");
 }
 
-/** Summarize historical declines once per person, outside the current assignees. */
 function declinedSummary(task: Task): string[] {
   if (!task.assignmentTree) return [];
   const nodes = Object.values(task.assignmentTree.nodes);
@@ -146,7 +142,6 @@ function dueDate(value: string | null): string {
 }
 
 function link(url: string): string {
-  // Pipes and angle brackets have structural meaning inside Slack links.
   const safeUrl = url.replaceAll("|", "%7C").replaceAll("<", "%3C").replaceAll(
     ">",
     "%3E",
@@ -154,7 +149,6 @@ function link(url: string): string {
   return `<${escapeText(safeUrl)}>`;
 }
 
-/** A task's complete details, used after creation and for individual lookups. */
 export function formatTask(
   task: Task,
   teamNames: Record<string, string> = {},
@@ -178,8 +172,33 @@ export function formatTask(
       : []),
     `*Description:* ${task.description ? escapeText(task.description) : ""}`,
     `*Due:* ${dueDate(task.dueDate)}`,
-    `*Priority:* ${task.priority == null ? "" : task.priority}`,
+    `*Priority:* ${
+      task.priority == null
+        ? ""
+        : `${task.priority}${
+          task.priority === 1 ? " ❗❗" : task.priority === 2 ? " ❗" : ""
+        }`
+    }`,
     `*Access:* ${permissions(task.editPerms, teamNames)}`,
+    ...(task.blockedFields?.length
+      ? [`*Blocked fields:* ${
+        task.blockedFields.map((field) =>
+          ({
+            name: "name",
+            assignees: "assign",
+            description: "desc",
+            priority: "p",
+            dueDate: "due",
+            links: "link",
+            jiraLinks: "jira",
+            githubLinks: "github",
+            completed: "complete",
+            viewPerms: "viewPerms",
+            editPerms: "access",
+          })[field]
+        ).join(", ")
+      }`]
+      : []),
     task.links.length ? `*Links:*\n${task.links.map(link).join("\n")}` : "*Links:* ",
     task.jiraLinks?.length
       ? `*Jira:*\n${task.jiraLinks.map(link).join("\n")}`
@@ -195,13 +214,11 @@ export function formatTask(
 
 const MAX_REPLY_LENGTH = 35000;
 
-/** Split oversized entries too, so every task survives a large list response. */
 function chunks(text: string, maxLength = MAX_REPLY_LENGTH): string[] {
   const parts: string[] = [];
   while (text.length > maxLength) {
     let end = text.lastIndexOf("\n", maxLength);
     if (end <= 0) end = maxLength;
-    // Do not split a UTF-16 surrogate pair, such as an emoji in a task name.
     const last = text.charCodeAt(end - 1);
     if (last >= 0xD800 && last <= 0xDBFF) end--;
     parts.push(text.slice(0, end));
@@ -211,12 +228,20 @@ function chunks(text: string, maxLength = MAX_REPLY_LENGTH): string[] {
   return parts;
 }
 
-/** Keep full details below Slack's message limit after escaping expands the text. */
+export function messageSections(text: string): Array<{
+  type: "section";
+  text: { type: "mrkdwn"; text: string };
+}> {
+  return chunks(text, 2900).map((part) => ({
+    type: "section",
+    text: { type: "mrkdwn", text: part },
+  }));
+}
+
 export function splitTaskReply(text: string): string[] {
   return chunks(text, 35000);
 }
 
-/** Ephemeral messages have a smaller byte budget than ordinary messages. */
 export function splitPrivateReply(text: string): string[] {
   const encoder = new TextEncoder();
   const parts: string[] = [];
@@ -224,7 +249,6 @@ export function splitPrivateReply(text: string): string[] {
   let bytes = 0;
   for (const line of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     const lineBytes = encoder.encode(line).length;
-    // Keep ordinary lines (including Slack links) whole whenever they fit.
     if (part && bytes + lineBytes > 3800) {
       parts.push(part);
       part = "";
@@ -245,7 +269,6 @@ export function splitPrivateReply(text: string): string[] {
   return parts;
 }
 
-/** Return bounded Slack messages, retaining every matching task in order. */
 export function formatTaskList(
   tasks: Task[],
   teamNames: Record<string, string> = {},

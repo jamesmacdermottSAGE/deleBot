@@ -262,7 +262,10 @@ Deno.test("a recipient with viewing permission and no editing permission can acc
       assert(
         f.invitation().status === "rejected" && saved.assignees.join() === "UCREATOR",
       );
-      assert(f.deletions.length === 1);
+      assert(
+        f.deletions.length === 0 &&
+          f.updates.some((post) => post.text.includes("You rejected")),
+      );
       assert(
         f.sent.length === 1,
         "Return invitations must not bypass the creator's viewing permission",
@@ -294,12 +297,15 @@ Deno.test("rejected assignments recover after service commit, notification write
     f.invitation().status === "pending" && f.invitation().decision?.kind === "reject",
   );
   const writes = f.repository.writes;
-  f.failures.deletions = 1;
+  f.failures.updates = 1;
   const second = await handleAssignmentAction(action, f.dependencies);
   assert(!second.ok && f.repository.writes === writes);
   assert(f.invitation().status === "rejected");
   const third = await handleAssignmentAction(action, f.dependencies);
-  assert(third.ok && f.repository.writes === writes && f.deletions.length === 2);
+  assert(
+    third.ok && f.repository.writes === writes && f.updates.length >= 2 &&
+      f.deletions.length === 0,
+  );
   const applied = f.repository.rows.get(f.task.id)?.appliedEvents ?? [];
   assert(applied.filter((key) => key === "DALICE:20.1").length === 1);
   assert(f.sent.length === 2, "Retries send one return invitation to the creator");
@@ -380,7 +386,6 @@ Deno.test("revoking group membership or viewing permission invalidates an existi
     assignees: ["SFRONTEND", "UALICE"],
     viewPerms: ["all"],
   });
-  // Remove the direct assignment; the user's fresh membership does not include the group.
   f.repository.rows.set(f.task.id, { ...f.task, assignees: ["SFRONTEND"] });
   const writes = f.repository.writes;
   assert(!(await handleAssignmentAction(f.action(), f.dependencies)).ok);

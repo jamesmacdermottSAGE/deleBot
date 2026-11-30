@@ -1,4 +1,5 @@
-import { formatTask } from "./messages.ts";
+import { formatTask, messageSections } from "./messages.ts";
+import { retrySlack } from "./retry.ts";
 import { DefineDatastore, Schema } from "deno-slack-sdk/mod.ts";
 import type { SlackAPIClient } from "deno-slack-api/types.ts";
 import { canViewTask } from "../tasks/access.ts";
@@ -49,7 +50,6 @@ export type MessageBlocks = NonNullable<
   Parameters<SlackAPIClient["chat"]["postMessage"]>[0]["blocks"]
 >;
 export interface NotificationContext {
-  /** Prepare the durable action handler before exposing the first buttons. */
   prepareInteractivity?: () => Promise<void>;
   loadTask?: (taskId: string) => Promise<Task | null>;
   rememberTask?: (
@@ -85,6 +85,8 @@ export interface AssignmentInvitation {
   closedBy?: string;
   completionNotified?: boolean;
   deletionNotified?: boolean;
+  rejectionNotified?: boolean;
+  rejectionText?: string;
   reassigned?: boolean;
   modalNonce?: string;
   modalId?: string;
@@ -96,7 +98,6 @@ export interface AssignmentInvitation {
   };
 }
 
-/** Delivery state retains invitation context for reliable retries and refreshes. */
 export const AssignmentNotificationsDatastore = DefineDatastore({
   name: "assignment_notifications",
   primary_key: "id",
@@ -151,6 +152,7 @@ export interface NotificationClient {
       unfurl_media: boolean;
       blocks?: MessageBlocks;
       metadata?: { event_type: string; event_payload: Record<string, string> };
+      client_msg_id?: string;
     }): Promise<ApiResult & { ts?: string }>;
     getPermalink?(args: { channel: string; message_ts: string }): Promise<
       ApiResult & { permalink?: string }
@@ -254,6 +256,10 @@ function validateBatch(value: unknown, expectedId: string): NotificationBatch {
           typeof invitation.messageRemoved !== "boolean") ||
         (invitation.reassigned !== undefined &&
           typeof invitation.reassigned !== "boolean") ||
+        (invitation.rejectionNotified !== undefined &&
+          typeof invitation.rejectionNotified !== "boolean") ||
+        (invitation.rejectionText !== undefined &&
+          typeof invitation.rejectionText !== "string") ||
         (invitation.delegatedTo !== undefined &&
           !strings(invitation.delegatedTo, /^[UWS][A-Z0-9]+$/)) ||
         (invitation.returnedBy !== undefined &&
@@ -286,15 +292,18 @@ function validateBatch(value: unknown, expectedId: string): NotificationBatch {
   return structuredClone(batch) as unknown as NotificationBatch;
 }
 
-/** Safe retries depend on retaining delivery state; invalid state must never be ignored. */
 export class SlackNotificationStore implements NotificationStore {
   constructor(private readonly client: NotificationDatastoreClient) {}
 
   async get(id: string): Promise<NotificationBatch | null> {
-    const result = await this.client.apps.datastore.get({
-      datastore: AssignmentNotificationsDatastore.name,
-      id,
-    });
+    const result = await retrySlack(
+      "assignment_notifications.get",
+      () =>
+        this.client.apps.datastore.get({
+          datastore: AssignmentNotificationsDatastore.name,
+          id,
+        }),
+    );
     if (!result.ok) throw new Error("Cannot read assignment notification state.");
     if (!result.item || Object.keys(result.item).length === 0) return null;
     return this.fromRecord(result.item, id);
@@ -316,10 +325,19 @@ export class SlackNotificationStore implements NotificationStore {
   async save(batch: NotificationBatch): Promise<void> {
     const valid = validateBatch(batch, batch.id);
     const { id, taskId, eventKey, ...state } = valid;
-    const result = await this.client.apps.datastore.put({
-      datastore: AssignmentNotificationsDatastore.name,
-      item: { id, task_id: taskId, event_key: eventKey, state: JSON.stringify(state) },
-    });
+    const result = await retrySlack(
+      "assignment_notifications.put",
+      () =>
+        this.client.apps.datastore.put({
+          datastore: AssignmentNotificationsDatastore.name,
+          item: {
+            id,
+            task_id: taskId,
+            event_key: eventKey,
+            state: JSON.stringify(state),
+          },
+        }),
+    );
     if (!result.ok) throw new Error("Cannot save assignment notification state.");
   }
 }
@@ -364,6 +382,18 @@ function currentBinding(
   );
 }
 
+async function updateInvitation(
+  client: NotificationClient,
+  args: Parameters<NonNullable<NotificationClient["chat"]["update"]>>[0],
+) {
+  return await retrySlack("assignment.update", async () => {
+    const result = await client.chat.update!(args);
+    return ["message_not_found", "message_not_modified"].includes(result.error ?? "")
+      ? { ...result, ok: true }
+      : result;
+  });
+}
+
 async function reconcileInvitations(
   task: NotificationTask,
   batch: NotificationBatch,
@@ -377,6 +407,37 @@ async function reconcileInvitations(
       continue;
     }
     try {
+      if (invitation.status === "rejected" && !task.deleted && client.chat.update) {
+        const access = context.loadAccess
+          ? await context.loadAccess(
+            task as Task,
+            invitation.recipientId,
+            batch.workspaceId,
+          )
+          : { userId: invitation.recipientId, teamIds: [] };
+        const visible = access.userId === invitation.recipientId &&
+          canViewTask(task as Task, access);
+        const text = `${
+          visible ? `*${escape(task.name)}*` : "Task"
+        }\n\n❌ You rejected this task.`;
+        if (invitation.rejectionNotified && invitation.rejectionText === text) continue;
+        const updated = await updateInvitation(client, {
+          channel: invitation.channelId,
+          ts: invitation.messageTs,
+          text,
+          blocks: [],
+        });
+        if (
+          !updated.ok &&
+          !["message_not_found", "message_not_modified"].includes(updated.error ?? "")
+        ) failed.add(invitation.recipientId);
+        else {
+          invitation.rejectionNotified = true;
+          invitation.rejectionText = text;
+          await store.save(batch);
+        }
+        continue;
+      }
       if (task.completed && !task.deleted && client.chat.update) {
         const access = context.loadAccess
           ? await context.loadAccess(
@@ -387,7 +448,7 @@ async function reconcileInvitations(
           : { userId: invitation.recipientId, teamIds: [] };
         if (canViewTask(task as Task, access)) {
           if (!invitation.completionNotified) {
-            const result = await client.chat.update({
+            const result = await updateInvitation(client, {
               channel: invitation.channelId,
               ts: invitation.messageTs,
               text: `*${escape(task.name)}*\n\n✅ Completed. This invitation is closed.`,
@@ -426,7 +487,7 @@ async function reconcileInvitations(
           access.userId === invitation.recipientId && canViewTask(task as Task, access)
         ) {
           if (invitation.closedBy !== task.assignmentTree.acceptedBy) {
-            const result = await client.chat.update({
+            const result = await updateInvitation(client, {
               channel: invitation.channelId,
               ts: invitation.messageTs,
               text: `*${
@@ -470,7 +531,7 @@ async function reconcileInvitations(
           const text = `*${
             escape(task.name)
           }*\n\n↪️ Assignment changed. This invitation has been replaced; no further response is needed here.`;
-          const result = await client.chat.update({
+          const result = await updateInvitation(client, {
             channel: invitation.channelId,
             ts: invitation.messageTs,
             text,
@@ -501,7 +562,7 @@ async function reconcileInvitations(
             : { userId: invitation.recipientId, teamIds: [] };
           const visible = !!access && access.userId === invitation.recipientId &&
             canViewTask({ ...task, deleted: false } as Task, access);
-          const updated = await client.chat.update({
+          const updated = await updateInvitation(client, {
             channel: invitation.channelId,
             ts: invitation.messageTs,
             text: `${visible ? `*${escape(task.name)}*` : "Task"}\n\n🗑️ Deleted${
@@ -544,7 +605,6 @@ async function reconcileInvitations(
           task.viewPerms !== undefined &&
           !(task.viewPerms.length === 1 && task.viewPerms[0] === "all")
         ) {
-          // Never retain an interactive copy when its explicit ACL cannot be verified.
           remove = true;
         }
       }
@@ -580,7 +640,7 @@ export function assignmentBlocks(
 ): MessageBlocks {
   const value = invitationValue(batch, invitation);
   return [
-    { type: "section", text: { type: "mrkdwn", text } },
+    ...messageSections(text),
     {
       type: "actions",
       elements: [
@@ -685,15 +745,6 @@ export function assignmentNotificationText(
   ].join("\n\n");
 }
 
-/**
- * Notify only newly assigned targets, with delivery persisted per task/event.
- * A repeated event may pass []: its saved outbox is resumed. Group recipients
- * are deduplicated and current membership is rechecked before pending DMs.
- *
- * Slack cannot atomically send a DM and persist its delivery marker. If a send
- * succeeds but saving the marker fails (or concurrent duplicate workflows run),
- * a retry can duplicate that notification; no exactly-once guarantee is claimed.
- */
 async function notifyAssignmentsUnlocked(
   task: NotificationTask,
   assigned: string[],
@@ -818,7 +869,6 @@ async function notifyAssignmentsUnlocked(
     ];
   }
   try {
-    // Resolve and persist recipients before performing any externally visible send.
     await store.save(batch);
   } catch {
     return { failed: [...new Set([...failed, "delivery_state"])], interactive };
@@ -934,8 +984,6 @@ async function notifyAssignmentsUnlocked(
         }
       }
       if (invitation && context.executionId) {
-        // A recovered message keeps its original execution. Only a new post
-        // transfers an unsent invitation to the current workflow execution.
         invitation.executionId = context.executionId;
         await store.save(batch);
       }
@@ -958,6 +1006,7 @@ async function notifyAssignmentsUnlocked(
       }
       const sent = await client.chat.postMessage({
         channel: dm.channel.id,
+        ...(invitation ? { client_msg_id: invitation.id } : {}),
         text,
         metadata: {
           event_type: "delebot_assignment",
@@ -997,7 +1046,6 @@ async function notifyAssignmentsUnlocked(
       try {
         await store.save(batch);
       } catch {
-        // Stop after an unrecorded send, limiting the possible duplicate window.
         return {
           failed: [
             ...new Set([
@@ -1043,7 +1091,6 @@ export async function notifyAssignments(
     ));
 }
 
-/** Resume durable assignment intents after any authorized task mutation. */
 export async function notifyTaskAssignments(
   task: Task,
   workspaceId: string | undefined,

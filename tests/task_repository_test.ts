@@ -100,7 +100,6 @@ Deno.test("assignment return paths persist and invalid return metadata is reject
 Deno.test("team-reference discovery follows empty pages and returns only distinct group IDs", async () => {
   const { repository, client } = fixture();
   client.apps.datastore.query = ({ cursor, expression_values }) => {
-    // The live Slack adapter rejects empty values even for attribute_exists.
     assert(Object.keys(expression_values).length > 0);
     return Promise.resolve(
       cursor
@@ -443,7 +442,6 @@ Deno.test("name-only tasks preserve empty fields, thread context, and durable ev
   assert(
     JSON.stringify(restored.assignmentEvents) === JSON.stringify(item.assignmentEvents),
   );
-  // A creator can continue configuring a task after assigning somebody else.
   assert((await repository.list({ userId: "UJAMES", teamIds: [] })).length === 1);
 });
 

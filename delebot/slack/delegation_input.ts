@@ -1,4 +1,3 @@
-/** Read people and user-group mentions from Slack's native message composer. */
 export function recipientMentions(value: unknown): string | undefined {
   if (!value || typeof value !== "object") return undefined;
   const block = value as Record<string, unknown>;

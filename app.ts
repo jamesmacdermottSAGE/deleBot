@@ -2,7 +2,6 @@ import { DefineWorkflow } from "deno-slack-sdk/mod.ts";
 import { WORKFLOW_ID } from "./delebot/config.ts";
 import { MessageFunction, MessageProperties } from "./delebot/slack/events.ts";
 
-/** Slack invokes this workflow; there is no always-running local server. */
 export const ReplyWorkflow = DefineWorkflow({
   callback_id: WORKFLOW_ID,
   title: "DeleBot replies",
@@ -24,7 +23,6 @@ ReplyWorkflow.addStep(MessageFunction, {
 
 export default ReplyWorkflow;
 
-/** Slow delegation work runs outside the modal's three-second response window. */
 export const DelegationWorkflow = DefineWorkflow({
   callback_id: "delebot_delegate",
   title: "DeleBot delegation",

@@ -1,4 +1,5 @@
 import type { TaskQuery } from "./models.ts";
+import { TASK_FIELDS, type TaskField } from "./models.ts";
 
 export type Priority = 1 | 2 | 3 | 4 | 5;
 export interface TaskSet {
@@ -29,6 +30,8 @@ export interface TaskPatch {
   set?: TaskSet;
   clear?: ClearField[];
   matchPerms?: boolean;
+  block?: TaskField[];
+  unblock?: TaskField[];
 }
 
 export const TASK_CREATE_USAGE = [
@@ -42,6 +45,7 @@ export const TASK_CREATE_USAGE = [
   "*Clear:* `delete due p desc` clears only those fields. `delete` alone deletes the task. A task must keep its name.",
   "*Delegate dialog:* select people and teams from the pickers; at least one recipient is required (up to 20). The optional note is sent with their invitations and omitted when blank.",
   "*Space:* `space` prints a large visual separator in your DM.",
+  "*Block fields:* `block p due desc` restricts those fields to Access holders. `unblock p` removes that restriction. Blocking or unblocking requires Access; accepted owners and collaborators can still edit other fields.",
   "*Complete:* `complete` completes a task. `incomplete` (or `reopen`) requests reopening it when you lack Access. Reply in the task's thread or specify its number, e.g. `123 complete`. Bare complete also works after selecting a single task; if several tasks were shown, use a thread or number. Numbers are automatic and non-consecutive.",
   "*Access:* `access me` adds yourself; `edit access me` replaces Access with yourself. `access @person @team` adds people allowed to complete or delete the task; `edit access @person` replaces that policy. Access starts with the creator only. Use `access all` for everyone. The creator, accepted assignee, accepted collaborators, and anyone with Access can edit task details. Access changes additionally require being the creator or a current Access holder. A viewer without Access using complete, incomplete, or delete sends a request to access holders; they approve/decline using its buttons, or `approve complete`, `approve incomplete`, `approve delete`, or the matching `deny` command in the task thread. Add an optional explanation, e.g. `deny reopen More testing is needed`. `viewPerms` separately controls visibility; assignments never grant private viewing permission.",
   "*Collaborate:* the accepted owner can use `collab @person` to send a separate collaboration invitation. Recipients use its buttons or `collab accept` / `collab reject` in the task thread. `ls collab` lists accepted collaborations; collaborators are not assignees.",
@@ -121,7 +125,6 @@ function parseTeams(value: string): string[] | undefined {
   return [...new Set(groups.map((group) => group[1]))];
 }
 
-/** Calendar dates stay timezone-free and are checked against actual month lengths. */
 export function parseDueDate(value: string): string | undefined {
   const match = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(value);
   if (!match) return undefined;
@@ -172,7 +175,6 @@ interface Operation {
   size: number;
 }
 
-/** Protect quotes, complete Slack tokens and URLs before recognising field words. */
 function tokenize(text: string): Token[] | string {
   const tokens: Token[] = [];
   let index = 0;
@@ -217,7 +219,6 @@ function tokenize(text: string): Token[] | string {
       tokens.push({ value, quoted: true });
       continue;
     }
-    // Parentheses are a name wrapper only directly after the creation keyword.
     if (text[index] === "(" && tokens.length === 1 && /^task$/i.test(tokens[0].value)) {
       let depth = 1;
       index++;
@@ -732,7 +733,6 @@ function parseList(command: string): TaskCommand {
   return parseListFilters(filter);
 }
 
-/** Parse only explicit commands; applying a patch is a separate, atomic validation step. */
 export function parseTaskCommand(text: string): TaskCommand {
   const command = text.trim().replace(/^ls(?=<@|@)/i, "ls ").replace(
     /^tasks\s+ls(?=\s|$)/i,
@@ -799,6 +799,42 @@ export function parseTaskCommand(text: string): TaskCommand {
     };
   }
   if (/^delete\s+all$/i.test(command)) return { kind: "reset" };
+  const blocking = /^(?:(\d+)\s+)?(block|unblock)(?:\s+([\s\S]+))?$/i.exec(command);
+  if (blocking) {
+    const number = blocking[1] ? numberValue(blocking[1]) : undefined;
+    if (blocking[1] && !number) return invalid("Use a valid task number.");
+    const aliases: Record<string, TaskField> = {
+      assign: "assignees",
+      assignee: "assignees",
+      desc: "description",
+      describe: "description",
+      p: "priority",
+      due: "dueDate",
+      link: "links",
+      jira: "jiraLinks",
+      github: "githubLinks",
+      complete: "completed",
+      incomplete: "completed",
+      reopen: "completed",
+      access: "editPerms",
+      viewperms: "viewPerms",
+      editperms: "editPerms",
+    };
+    const fields = (blocking[3] ?? "").trim().split(/[\s,]+/).map((word) =>
+      aliases[word.toLowerCase()] ??
+        TASK_FIELDS.find((field) => field.toLowerCase() === word.toLowerCase())
+    );
+    if (!fields.length || fields.some((field) => !field)) {
+      return invalid("Choose task fields, e.g. block p due desc, or unblock p.");
+    }
+    return {
+      kind: "update",
+      ...(number ? { number } : {}),
+      patch: {
+        [blocking[2].toLowerCase()]: [...new Set(fields)],
+      },
+    };
+  }
   if (/^task\s+\?$/i.test(command)) return { kind: "help", topic: "create" };
   if (/^ls(?:\s+tasks?)?\s+\?$/i.test(command)) return { kind: "help", topic: "list" };
   if (/^ls(?:\s|$)/i.test(command)) return parseList(command);

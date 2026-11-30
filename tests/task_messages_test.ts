@@ -58,7 +58,7 @@ Deno.test("task detail includes the number and each requested task field", () =>
       "<@UJAMES> ⏳ Pending\n<@UALICE> ⏳ Pending",
       "Review and merge ready pull requests.",
       "06/11/2026",
-      "*Priority:* 2\n",
+      "*Priority:* 2 ❗\n",
       "<https://example.com/review>",
       "<@UCREATOR>",
     ]

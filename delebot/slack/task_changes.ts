@@ -1,7 +1,6 @@
 import type { Task } from "../tasks/models.ts";
 import { formatDueDate } from "../tasks/commands.ts";
 
-/** Describe actual field changes, including no-op assignment commands. */
 export function describeTaskChanges(before: Task, after: Task): string {
   const fields: Array<[keyof Task, string]> = [
     ["name", "Name"],
@@ -15,6 +14,7 @@ export function describeTaskChanges(before: Task, after: Task): string {
     ["viewPerms", "Viewing permissions"],
     ["editPerms", "Access"],
     ["completed", "Completion"],
+    ["blockedFields", "Blocked fields"],
   ];
   const changes: string[] = [];
   for (const [field, label] of fields) {

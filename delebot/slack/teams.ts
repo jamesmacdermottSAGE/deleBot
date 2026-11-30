@@ -2,7 +2,7 @@ import type { TaskAccess } from "../tasks/models.ts";
 
 export interface TeamSnapshot {
   access: TaskAccess;
-  /** Active Slack user groups that can be selected when creating a task. */
+
   knownTeamIds: string[];
   teamNames: Record<string, string>;
   teamMembers?: Record<string, string[]>;
@@ -18,7 +18,6 @@ export interface TeamDirectory {
   ): Promise<TeamSnapshot>;
 }
 
-/** usergroups.list includes complete membership when include_users is true. */
 export interface TeamClient {
   usergroups: {
     users: {
@@ -91,7 +90,6 @@ function memberCount(value: unknown): number {
   return value;
 }
 
-/** Membership is freshly loaded for every command; API failures never grant access. */
 export class SlackTeamDirectory implements TeamDirectory {
   constructor(private readonly client: TeamClient) {}
 
@@ -129,7 +127,6 @@ export class SlackTeamDirectory implements TeamDirectory {
         typeof group.date_delete !== "number" ||
         !Number.isSafeInteger(group.date_delete) || group.date_delete < 0
       ) return incomplete();
-      // Sidebar sections are not task teams. Slack normally omits them here.
       if (group.date_delete !== 0) {
         excluded.add(group.id);
         if (typeof group.enterprise_subteam_id === "string") {
@@ -137,8 +134,6 @@ export class SlackTeamDirectory implements TeamDirectory {
         }
         continue;
       }
-      // Enterprise mentions may use enterprise_subteam_id while the workspace
-      // API returns a local id. Both identify this same verified membership.
       const ids = [
         ...new Set([
           group.id,
@@ -153,8 +148,6 @@ export class SlackTeamDirectory implements TeamDirectory {
         : typeof group.name === "string" && group.name.trim()
         ? group.name.trim()
         : group.id;
-      // Retain display names even when these flags require direct membership
-      // verification. Publish a candidate name only after its ID is verified.
       if (
         group.is_section === true ||
         (group.is_usergroup === false && group.is_subteam !== true)
@@ -217,8 +210,6 @@ export class SlackTeamDirectory implements TeamDirectory {
       if (membership.users.includes(requesterId)) teamIds.push(id);
     }
     if (!knownTeamIds.length && workspaceId) {
-      // Enough metadata to distinguish an empty API result from filtered groups;
-      // never include members, credentials, or task text in diagnostics.
       console.warn(JSON.stringify({
         event: "workspace_groups_empty",
         workspace_id: workspaceId,

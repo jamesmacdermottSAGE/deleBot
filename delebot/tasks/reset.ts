@@ -1,3 +1,5 @@
+import { retrySlack } from "../slack/retry.ts";
+
 interface ResetClient {
   apps: {
     datastore: {
@@ -7,26 +9,38 @@ interface ResetClient {
         next_cursor?: string;
         response_metadata?: { next_cursor?: string };
       }>;
-      delete(args: { datastore: string; id: string }): Promise<{ ok: boolean }>;
+      delete(
+        args: { datastore: string; id: string },
+      ): Promise<{ ok: boolean; error?: string }>;
+      bulkDelete?(
+        args: { datastore: string; ids: string[] },
+      ): Promise<{ ok: boolean; error?: string; failed_items?: string[] }>;
     };
   };
 }
 
-/** Development reset: collect every page before deleting, including tombstones. */
 export async function resetTaskDatabase(
   client: ResetClient,
 ): Promise<{ tasks: number; notifications: number }> {
   const collected = new Map<string, string[]>();
-  for (const datastore of ["tasks", "assignment_notifications"]) {
+  for (
+    const datastore of [
+      "tasks",
+      "assignment_notifications",
+      "task_conversations",
+      "task_displays",
+    ]
+  ) {
     const ids = new Set<string>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
     do {
-      const page = await client.apps.datastore.query({
-        datastore,
-        limit: 100,
-        ...(cursor ? { cursor } : {}),
-      });
+      const page = await retrySlack("reset.query", () =>
+        client.apps.datastore.query({
+          datastore,
+          limit: 100,
+          ...(cursor ? { cursor } : {}),
+        }));
       if (!page.ok || !Array.isArray(page.items)) {
         throw new Error("Cannot read reset records.");
       }
@@ -43,10 +57,38 @@ export async function resetTaskDatabase(
     collected.set(datastore, [...ids]);
   }
   for (const [datastore, ids] of collected) {
+    if (client.apps.datastore.bulkDelete) {
+      for (let start = 0; start < ids.length; start += 25) {
+        let pending = ids.slice(start, start + 25);
+        for (let attempt = 0; pending.length && attempt < 3; attempt++) {
+          const batch = pending;
+          const result = await retrySlack(
+            "reset.bulkDelete",
+            () => client.apps.datastore.bulkDelete!({ datastore, ids: batch }),
+          );
+          if (result.ok && !result.failed_items?.length) {
+            pending = [];
+            break;
+          }
+          if (
+            result.error !== "partial_failure" || !result.failed_items?.length ||
+            result.failed_items.some((id) => !batch.includes(id))
+          ) {
+            throw new Error("Reset could not finish.");
+          }
+          pending = [...new Set(result.failed_items)];
+        }
+        if (pending.length) throw new Error("Reset could not finish.");
+      }
+      continue;
+    }
     for (let start = 0; start < ids.length; start += 10) {
       const results = await Promise.allSettled(
         ids.slice(start, start + 10).map((id) =>
-          client.apps.datastore.delete({ datastore, id })
+          retrySlack(
+            "reset.delete",
+            () => client.apps.datastore.delete({ datastore, id }),
+          )
         ),
       );
       if (results.some((result) => result.status !== "fulfilled" || !result.value.ok)) {

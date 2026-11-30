@@ -2,7 +2,6 @@ import { TriggerEventTypes, TriggerTypes } from "deno-slack-api/mod.ts";
 import type { Trigger } from "deno-slack-api/types.ts";
 import ReplyWorkflow from "../app.ts";
 
-/** Thread replies only: preserve the existing thread root. */
 const trigger: Trigger<typeof ReplyWorkflow.definition> = {
   type: TriggerTypes.Event,
   name: "DeleBot thread replies",

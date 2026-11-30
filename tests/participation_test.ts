@@ -53,6 +53,8 @@ async function fixture() {
     repo,
     access("UCREATOR"),
   );
+  delete task.assignmentTree;
+  delete task.assignmentEventNodes;
   task.assignmentResponses = {
     ...task.assignmentResponses,
     UALICE: { status: "accepted", returnTo: ["UCREATOR"] },

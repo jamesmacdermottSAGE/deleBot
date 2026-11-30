@@ -44,7 +44,6 @@ export function initializeAssignmentTree(task: Task, context: TaskContext): Task
   );
 }
 
-/** Only a direct assignment by this same person is an automatic acceptance. */
 export function autoAcceptSelfAssignment(
   task: Task,
   context: TaskContext,
@@ -65,7 +64,6 @@ export function autoAcceptSelfAssignment(
   return accepted;
 }
 
-/** Explicit reassignment replaces invitation generations; ordinary edits do not. */
 export function resetAssignmentTree(task: Task, context: TaskContext): Task {
   const next = { ...task };
   delete next.assignmentTree;
@@ -81,7 +79,6 @@ export function resetAssignmentTree(task: Task, context: TaskContext): Task {
   }
   next.assignmentResponses = responses;
   const tree = seedLegacyAssignmentTree(next, context.groupMembers);
-  // Old tokens may reference the same numeric node IDs after reseeding.
   const generations = Object.values(task.assignmentEventNodes ?? {}).flat().map((token) =>
     Number(token.split(":")[1])
   ).filter(Number.isSafeInteger);
@@ -132,7 +129,6 @@ export function addAssignmentTreeTargets(
   };
 }
 
-/** Project a validated tree transition onto the legacy fields still used by lists. */
 export function transitionAssignmentTree(
   task: Task,
   decision: AssignmentDecision,
@@ -163,8 +159,6 @@ export function transitionAssignmentTree(
     ...(nodeId ? { nodeId, generation: Number(generation) } : {}),
   });
   const responses = { ...task.assignmentResponses };
-  // A person can occur in several historical branches; their active invitation
-  // must take precedence over a rejected descendant in the principal projection.
   for (
     const node of Object.values(result.tree.nodes).sort((a, b) =>
       Number(["pending", "accepted"].includes(a.status)) -

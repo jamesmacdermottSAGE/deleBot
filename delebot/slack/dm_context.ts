@@ -80,12 +80,10 @@ export class SlackDmContexts implements DmContexts {
   }
 }
 
-/** Slack does not offer the same group autocomplete in all DM composers. */
 export function expandTeamHandles(text: string, names: Record<string, string>): string {
   const handles = new Map(
     Object.entries(names).map(([id, name]) => [name.replace(/^@/, "").toLowerCase(), id]),
   );
-  // Preserve quoted prose, Slack tokens and URLs verbatim.
   return text.replace(
     /"(?:\\.|[^"\\])*"|'[^']*'|<[^>]*>|https?:\/\/\S+|(^|\s)@([a-z0-9_-]+)/gi,
     (match, space, handle) => {

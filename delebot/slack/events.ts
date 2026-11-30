@@ -117,7 +117,6 @@ import {
   assignmentViewSubmissionHandler,
 } from "./actions.ts";
 
-/** MessagePosted trigger fields; IDs and timestamps are passed through unchanged. */
 export interface MessageEvent {
   channel_id: string;
   channel_type: string;
@@ -134,7 +133,6 @@ interface ApiResult {
   error?: string;
 }
 
-/** A small API boundary keeps message rules testable without contacting Slack. */
 export interface MessageClient extends WorkspaceClient {
   conversations: WorkspaceClient["conversations"] & {
     open(args: { users: string }): Promise<ApiResult & { channel?: { id?: string } }>;
@@ -173,7 +171,6 @@ export type MessageResult =
   | { outputs: { ignored: boolean; reply_ts?: string }; interactive?: boolean }
   | { error: string; interactive?: boolean };
 
-/** Handle explicit task commands from human mentions and one-to-one DMs. */
 export async function handleMessage(
   event: MessageEvent,
   client: MessageClient,
@@ -204,9 +201,6 @@ export async function handleMessage(
   }
   if (event.user_id === identity.user_id) return ignored;
   if (!isDm && !(event.text ?? "").includes(`<@${identity.user_id}>`)) return ignored;
-
-  // Workflow events do not always carry bot_id/subtype. Check the sender too,
-  // especially in DMs, so the bot cannot respond to itself or other bots forever.
   const sender = await client.users.info({ user: event.user_id });
   if (!sender.ok || !sender.user) {
     return { error: `Cannot check message sender: ${sender.error ?? "missing_user"}` };
@@ -243,7 +237,6 @@ export async function handleMessage(
     }
   }
   const command = parseTaskCommand(text);
-  // Help, validation errors and task results from list commands all stay in DMs.
   const directReply = /^(?:ls(?:\s|$|<@|@)|tasks\s+ls(?:\s|$))/i.test(text);
   const context: TaskContext = {
     channelId: event.channel_id,
@@ -263,6 +256,7 @@ export async function handleMessage(
   let listedTasks: Task[] = [];
   let threadList = false;
   let updateNotice: string | undefined;
+  let deletionNotified = false;
   let replies = [text ? UNKNOWN_COMMAND : GREETING];
   let hasTaskCards = false;
   let replyWorkspaceId: string | undefined;
@@ -270,9 +264,7 @@ export async function handleMessage(
     replies = [teamMenu];
   } else if (command.kind === "space") {
     replies = [
-      isDm
-        ? `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n${"⠀\n".repeat(45)}━━━━━━━━━━━━━━━━━━━━━━━━━━━━`
-        : "Use `space` in your direct message with DeleBot.",
+      isDm ? "⠀\n".repeat(160) + "⠀" : "Use `space` in your direct message with DeleBot.",
     ];
   } else if (command.kind === "reset") {
     if (!resetDatabase) {
@@ -659,8 +651,15 @@ export async function handleMessage(
                   (command.kind === "approval-response" && !command.approve) ||
                     (command.kind === "collaboration-response" && !command.accept)
                     ? "❌"
+                    : command.kind === "update" &&
+                        command.patch.completed === undefined &&
+                        command.patch.set?.completed === undefined &&
+                        !command.patch.clear?.includes("completed")
+                    ? "📝"
                     : "✅"
-                } ${taskTitle(task)} ${acknowledgement}.`
+                } ${taskTitle(task)} ${acknowledgement}.${
+                  command.kind === "update" ? ` Amended by <@${event.user_id}>.` : ""
+                }`
               : `${acknowledgement} task #${task.number}.\n\n${
                 formatTask(task, teamNames, command.kind === "create")
               }`,
@@ -689,8 +688,12 @@ export async function handleMessage(
                   sender.user,
                 );
               } catch {
-                // Direct recipients can respond without group membership; group actions
-                // resolve the source workspace again if it is unavailable here.
+                console.warn(
+                  JSON.stringify({
+                    event: "assignment_workspace_unavailable",
+                    taskId: task.id,
+                  }),
+                );
               }
             }
             const delivery = await notifyTaskAssignments(
@@ -777,13 +780,18 @@ export async function handleMessage(
         failed += await displays.refresh(
           task,
           updateNotice && !requestConfirmationId &&
-            !["collaborate", "collaboration-response", "approval-response"].includes(
-              command.kind,
-            )
+            (task.deleted ||
+              !["collaborate", "collaboration-response", "approval-response"].includes(
+                command.kind,
+              ))
             ? {
               eventKey: mutationKey(context),
               notifyNewAssignees: command.kind === "response" &&
                 command.decision.kind === "reject",
+              preserveCreationThread: command.kind === "response" &&
+                command.decision.kind === "reject",
+              directMessage: !!task.deleted || command.kind === "update",
+              actorId: event.user_id,
               text: updateNotice,
               sourceChannel: event.channel_id,
               sourceThread: context.threadTs!,
@@ -796,14 +804,16 @@ export async function handleMessage(
           "Task saved. Some earlier task messages could not be refreshed; list the task again for its latest state.",
         );
       }
+      deletionNotified = !!changedTask.deleted && !failed;
     } catch {
       replies.push(
         "Task saved. Earlier task messages could not be refreshed; list the task again for its latest state.",
       );
     }
   }
-  // Even a validation/error response inside a known task conversation retains
-  // its task identity and can itself be used as the next thread root.
+  if (deletionNotified && replies.length === 1) {
+    return { outputs: { ignored: false }, ...(interactive ? { interactive: true } : {}) };
+  }
   if (!identifiedTask && !changedTask && event.thread_ts && dmContexts && repository) {
     try {
       const personal = await dmContexts.get(
@@ -834,7 +844,9 @@ export async function handleMessage(
           privateReply = !isDm && !isPublicTask(candidate);
         }
       }
-    } catch { /* Never expose a private task based only on a stale thread binding. */ }
+    } catch {
+      identifiedTask = undefined;
+    }
   }
   let existingReply:
     | { channelId: string; messageTs: string; userId?: string }
@@ -871,7 +883,6 @@ export async function handleMessage(
     }
   }
   if (existingReply && notifications?.client.chat.update) {
-    // notifyParticipation has already updated this same confirmation or invitation.
     return {
       outputs: { ignored: false, reply_ts: existingReply.messageTs },
       ...(interactive ? { interactive: true } : {}),
@@ -890,8 +901,6 @@ export async function handleMessage(
   const sourceThread = event.thread_ts || event.message_ts;
   let replyThread: string | undefined = sourceThread;
   if (command.kind === "space") replyThread = undefined;
-  // Lists are task pickers in the main DM; individual lookups and mutations
-  // create or continue the thread of the user's message.
   if (
     command.kind === "list" && command.query.kind !== "name" &&
     command.query.kind !== "number" && !threadList
@@ -903,15 +912,12 @@ export async function handleMessage(
         return { error: "Cannot open a direct message for task results." };
       }
       replyChannel = opened.channel.id;
-      // A channel timestamp cannot be used as a thread inside a different DM.
       replyThread = undefined;
     } catch {
       return { error: "Cannot open a direct message for task results." };
     }
   }
   if (privateReply) {
-    // Slack only displays threaded ephemeral messages in an active thread.
-    // Establish that thread with an acknowledgement containing no task details.
     const acknowledgement = await client.chat.postMessage({
       channel: replyChannel,
       thread_ts: sourceThread,
@@ -952,7 +958,6 @@ export async function handleMessage(
         thread_ts: sourceThread,
       });
       if (!response.ok) {
-        // Never broadcast restricted data if private delivery fails.
         return {
           error: `Cannot send private reply: ${response.error ?? "unknown_error"}`,
           ...(interactive ? { interactive: true } : {}),
@@ -996,7 +1001,7 @@ export async function handleMessage(
     }
     replyTs = response.ts;
     if (
-      hasTaskCards && displays && ids?.length === 1 && replyTs && (isDm || directReply)
+      hasTaskCards && displays && ids?.length === 1 && replyTs
     ) {
       try {
         const part = parts.get(ids[0]) ?? 0;
@@ -1107,8 +1112,6 @@ export const MessageProperties = {
   user_id: { type: Schema.slack.types.user_id },
   message_ts: { type: Schema.types.string },
   text: { type: Schema.types.string },
-  // Triggers always supply the root timestamp: message_ts for new messages,
-  // thread_ts for replies. Optional in code for defensive fallback only.
   thread_ts: { type: Schema.types.string },
 };
 
@@ -1212,11 +1215,9 @@ export default SlackFunction(MessageFunction, async ({ inputs, client, event }) 
       new SlackDmContexts(client),
       taskDisplays(client),
     );
-    // Interactive assignment messages remain active until their recipients respond.
     if (result.interactive) return { completed: false };
     return "outputs" in result ? { outputs: result.outputs } : { error: result.error };
   } catch {
-    // Do not log message contents or credentials in a workflow error.
     return {
       error: "Slack could not be reached. Check the app's workflow activity log.",
     };

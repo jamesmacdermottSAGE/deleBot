@@ -25,7 +25,7 @@ async function fixture() {
   const updates: Array<{ channel: string; ts: string; text: string }> = [];
   const deleted: string[] = [];
   const notices: Array<
-    { channel: string; thread_ts: string; text: string; client_msg_id: string }
+    { channel: string; thread_ts?: string; text: string; client_msg_id: string }
   > = [];
   const client = {
     apps: {
@@ -52,7 +52,12 @@ async function fixture() {
     },
     chat: {
       postMessage: (
-        args: { channel: string; thread_ts: string; text: string; client_msg_id: string },
+        args: {
+          channel: string;
+          thread_ts?: string;
+          text: string;
+          client_msg_id: string;
+        },
       ) => {
         notices.push(args);
         return Promise.resolve({ ok: true, ts: `20.${notices.length}` });
@@ -344,7 +349,6 @@ for (const variant of ["person", "team", "returned", "note", "creator-return"]) 
     }
     const originalValue = JSON.parse(originalButtons)[1].elements[0].value;
     assert(after.includes(originalValue.replaceAll('"', '\\"')));
-    // Reproduce the old version stripping the controls, then recover on a list refresh.
     messages.set("DALICE:10.1", { text: "Plain task card", blocks: [] });
     assert(await displays.refresh(task) === 0);
     if (variant === "returned" || variant === "creator-return") {

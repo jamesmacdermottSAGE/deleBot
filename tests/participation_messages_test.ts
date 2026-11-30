@@ -36,6 +36,8 @@ async function fixture() {
     repository,
     { userId: "UCREATOR", teamIds: [] },
   );
+  delete task.assignmentTree;
+  delete task.assignmentEventNodes;
   task.assignmentResponses = { UALICE: { status: "accepted" } };
   await repository.save(task);
   const posts: Array<Parameters<ParticipationClient["chat"]["postMessage"]>[0]> = [];

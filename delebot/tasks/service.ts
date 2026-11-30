@@ -7,7 +7,13 @@ import {
   isTaskPermissions,
 } from "./access.ts";
 import type { ClearField, TaskPatch, TaskSet } from "./commands.ts";
-import type { Task, TaskAccess, TaskInput, TaskQuery } from "./models.ts";
+import {
+  type Task,
+  TASK_FIELDS,
+  type TaskAccess,
+  type TaskInput,
+  type TaskQuery,
+} from "./models.ts";
 import type { TaskRepository } from "./repository.ts";
 import {
   addAssignmentTreeTargets,
@@ -97,7 +103,6 @@ function validate(input: TaskInput) {
   }
 }
 
-/** Old tasks recover their return path from delegation history until next assigned. */
 function assignmentReturnPath(
   task: Task,
   principals: string[],
@@ -214,7 +219,7 @@ async function createTaskUnlocked(
   await repository.save(initialized);
   return { task: initialized, created: true };
 }
-/** Creation shares the task lock with all later mutations and delivery. */
+
 export async function createTask(
   draft: Parameters<typeof createTaskUnlocked>[0],
   context: TaskContext,
@@ -284,6 +289,28 @@ async function updateTaskUnlocked(
   }
   const creator = task.createdBy === access.userId;
   const manager = canManageTask(task, access);
+  const changesBlocks = patch.block !== undefined || patch.unblock !== undefined;
+  const editedFields = new Set([
+    ...Object.keys(patch),
+    ...Object.keys(patch.set ?? {}),
+    ...patch.clear ?? [],
+    ...(patch.matchPerms ? ["editPerms"] : []),
+  ]);
+  if (
+    (changesBlocks || task.blockedFields?.some((field) => editedFields.has(field))) &&
+    !manager
+  ) {
+    throw new TaskAccessError(
+      "You need Access to change blocked fields or their restrictions.",
+    );
+  }
+  if (
+    [...patch.block ?? [], ...patch.unblock ?? []].some((field) =>
+      !TASK_FIELDS.includes(field)
+    )
+  ) {
+    throw new TaskCommandError("Choose supported task fields to block.");
+  }
   const acceptedOwner = task.assignmentTree?.acceptedBy === access.userId ||
     (!task.assignmentTree && task.assignees.includes(access.userId) &&
       task.assignmentResponses?.[access.userId]?.status === "accepted");
@@ -381,6 +408,16 @@ async function updateTaskUnlocked(
       ],
     }),
     appliedEvents: [...task.appliedEvents ?? [], key],
+    ...(changesBlocks
+      ? {
+        blockedFields: [
+          ...new Set([
+            ...task.blockedFields ?? [],
+            ...patch.block ?? [],
+          ]),
+        ].filter((field) => !patch.unblock?.includes(field)),
+      }
+      : {}),
   };
   Object.assign(next, replacements);
   if (replacements.assignees?.length === 0) next.assignees = [context.userId];
@@ -470,7 +507,6 @@ export type AssignmentDecision = {
   invitationKeys?: string[];
 };
 
-/** An invitation recipient can respond without being an editor; delegation still edits the task. */
 async function respondToAssignmentUnlocked(
   task: Task,
   decision: AssignmentDecision,

@@ -33,7 +33,7 @@ export interface TaskActionRequest {
 
 export interface ParticipationDelivery {
   kind: "collaboration" | "approval";
-  /** Slack people or user groups; expanded and verified again at delivery time. */
+
   recipients: string[];
   reference: string;
   deliveries?: Record<string, ParticipationBinding>;
@@ -69,7 +69,6 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-/** Persisted participation metadata must never create privileges when malformed. */
 export function parseParticipation(value: unknown): TaskParticipation {
   if (
     !record(value) || !record(value.collaborators) || !record(value.requests) ||
@@ -202,15 +201,17 @@ function authorizeViewer(
 }
 
 export function taskCanCollaborate(task: ParticipatingTask, userId: string): boolean {
-  return !task.deleted && !task.completed && task.assignees.includes(userId) &&
-    task.assignmentResponses?.[userId]?.status === "accepted";
+  return !task.deleted && !task.completed &&
+    (task.assignmentTree
+      ? task.assignmentTree.acceptedBy === userId
+      : task.assignees.includes(userId) &&
+        task.assignmentResponses?.[userId]?.status === "accepted");
 }
 
 export function isTaskCollaborator(task: ParticipatingTask, userId: string): boolean {
   return task.participation?.collaborators[userId]?.status === "accepted";
 }
 
-/** Only the current accepted owner invites collaborators; collaboration never changes ownership or access. */
 async function inviteCollaboratorsUnlocked(
   task: ParticipatingTask,
   users: string[],
@@ -257,7 +258,6 @@ async function inviteCollaboratorsUnlocked(
   return { task: next, updated: true };
 }
 
-/** Recipients answer their own collaboration invitation without accepting the task assignment. */
 async function respondToCollaborationUnlocked(
   task: ParticipatingTask,
   decision: "accept" | "reject",
@@ -298,14 +298,12 @@ async function respondToCollaborationUnlocked(
   return { task: next, updated: true };
 }
 
-/** Access recipients use the explicit access field, with the original legacy policy as fallback. */
 export function taskActionApprovers(task: ParticipatingTask): string[] {
   const principals = task.editPerms ??
     effectiveTaskViewPerms({ ...task, viewPerms: undefined });
   return isTaskAssignees(principals) ? [...new Set(principals)] : [];
 }
 
-/** An unauthorized viewer asks permitted people to complete or delete; the task stays unchanged until approval. */
 async function requestTaskActionUnlocked(
   task: ParticipatingTask,
   kind: "complete" | "incomplete" | "delete",
@@ -363,7 +361,6 @@ async function requestTaskActionUnlocked(
   return { task: next, updated: true, requestId: key };
 }
 
-/** Fresh access is checked for every response, including retries; old buttons never retain revoked authority. */
 async function respondToTaskActionUnlocked(
   task: ParticipatingTask,
   requestId: string,
@@ -509,7 +506,6 @@ export async function respondToTaskAction(
   );
 }
 
-/** Record the requester's acknowledgement so a later decision updates that same message. */
 export async function rememberRequestConfirmation(
   task: Task,
   requestId: string,
@@ -534,7 +530,6 @@ export async function rememberRequestConfirmation(
   });
 }
 
-/** Remember the inviter's request so it reflects every invitee's eventual answer. */
 export async function rememberCollaborationConfirmation(
   task: Task,
   eventKey: string,

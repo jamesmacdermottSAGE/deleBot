@@ -6,19 +6,29 @@ import {
   isTaskPermissions,
   isTaskTeams,
 } from "./access.ts";
-import type { Task, TaskAccess } from "./models.ts";
+import { type Task, TASK_FIELDS, type TaskAccess } from "./models.ts";
 import { validateAssignmentTree } from "./assignment_tree.ts";
 import { parseParticipation } from "./participation.ts";
 
 function workflowState(
   value: unknown,
-): Pick<Task, "assignmentTree" | "assignmentEventNodes" | "participation"> {
+): Pick<
+  Task,
+  "assignmentTree" | "assignmentEventNodes" | "participation" | "blockedFields"
+> {
   if (value === undefined) return {};
   if (typeof value !== "string") throw new Error("Invalid task workflow state.");
   const state = JSON.parse(value);
   if (!state || typeof state !== "object" || Array.isArray(state)) {
     throw new Error("Invalid task workflow state.");
   }
+  if (
+    state.blockedFields !== undefined &&
+    (!Array.isArray(state.blockedFields) ||
+      !state.blockedFields.every((field: unknown) =>
+        TASK_FIELDS.includes(field as typeof TASK_FIELDS[number])
+      ))
+  ) throw new Error("Invalid blocked task fields.");
   if (
     state.assignmentEventNodes !== undefined &&
     (!state.assignmentEventNodes || typeof state.assignmentEventNodes !== "object" ||
@@ -29,6 +39,9 @@ function workflowState(
       ))
   ) throw new Error("Invalid assignment event bindings.");
   return {
+    ...(state.blockedFields
+      ? { blockedFields: [...new Set(state.blockedFields)] as Task["blockedFields"] }
+      : {}),
     ...(state.assignmentTree
       ? { assignmentTree: validateAssignmentTree(state.assignmentTree) }
       : {}),
@@ -43,7 +56,7 @@ function workflowState(
 
 export interface TaskRepository {
   findBySource(channelId: string, messageTs: string): Promise<Task | null>;
-  /** Internal lookup; callers must check current task permissions before displaying data. */
+
   findById(id: string): Promise<Task | null>;
   findInThread(channelId: string, threadTs: string): Promise<Task[]>;
   save(task: Task): Promise<void>;
@@ -63,7 +76,6 @@ interface DatastoreResult {
   response_metadata?: { next_cursor?: string; warnings?: string[]; messages?: string[] };
 }
 
-/** Small structural boundary supported by both the Slack SDK and test clients. */
 export interface DatastoreClient {
   apps: {
     datastore: {
@@ -95,7 +107,6 @@ function isDate(value: unknown): value is string {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-/** Reject malformed rows instead of silently dropping tasks or presenting partial data. */
 function fromRecord(row: Record<string, unknown>): Task {
   if (!Number.isSafeInteger(row.number) || (row.number as number) < 1) {
     throw new Error("Task datastore contains an invalid record.");
@@ -107,7 +118,6 @@ function fromRecord(row: Record<string, unknown>): Task {
     ) throw new Error("Invalid task number.");
     row = { ...row, number: Number(row.number_text) };
   }
-  // Existing rows predate team visibility; keep them private to their creator.
   const teams = row.teams === undefined ? [] : row.teams;
   const assignmentBased = row.assignment_version === 2;
   const assignees = assignmentBased ? row.assigned_to : row.assignees;
@@ -278,10 +288,12 @@ function parseAssignmentEvents(value: unknown): Record<string, string[]> {
 function toRecord(task: Task): Record<string, unknown> {
   return {
     id: task.id,
-    ...((task.assignmentTree || task.participation || task.assignmentEventNodes)
+    ...((task.assignmentTree || task.participation || task.assignmentEventNodes ||
+        task.blockedFields)
       ? {
         workflow_state: JSON.stringify({
           assignmentTree: task.assignmentTree,
+          blockedFields: task.blockedFields,
           participation: task.participation,
           assignmentEventNodes: task.assignmentEventNodes,
         }),
@@ -327,7 +339,6 @@ function toRecord(task: Task): Record<string, unknown> {
 export class SlackTaskRepository implements TaskRepository {
   constructor(private readonly client: DatastoreClient) {}
 
-  /** Internal membership-discovery metadata; no task details are returned to callers. */
   async referencedTeamIds(): Promise<string[]> {
     const teams = new Set<string>();
     const cursors = new Set<string>();
@@ -335,8 +346,6 @@ export class SlackTaskRepository implements TaskRepository {
     do {
       const result = await this.client.apps.datastore.query({
         datastore: TasksDatastore.name,
-        // Slack's datastore adapter rejects an empty ExpressionAttributeValues
-        // map, including for attribute_exists alone. Bind a real size threshold.
         expression:
           "(attribute_exists(#teams) AND size(#teams) >= :zero) OR (attribute_exists(#view) AND size(#view) >= :zero) OR (attribute_exists(#edit) AND size(#edit) >= :zero)",
         expression_attributes: {
@@ -446,7 +455,6 @@ export class SlackTaskRepository implements TaskRepository {
   }
 
   async delete(task: Task): Promise<void> {
-    // Keep the source key so a delayed replay cannot recreate the deleted task.
     await this.save({ ...task, deleted: true });
   }
 
@@ -500,7 +508,6 @@ export class SlackTaskRepository implements TaskRepository {
       }
       for (const row of result.items) {
         const task = await restoreLegacyNumber(row, fromRecord(row));
-        // Enforce the policy locally too, regardless of server-side filtering.
         if (canAccessTask(task, access)) tasks.push(task);
       }
       cursor = result.next_cursor || result.response_metadata?.next_cursor || undefined;

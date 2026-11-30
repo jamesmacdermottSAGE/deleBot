@@ -130,7 +130,6 @@ Deno.test("explicit viewer policies grant access but every selector excludes str
     (await listTasks({ kind: "all" }, { userId: "UOTHER", teamIds: ["SBACKEND"] }, repo))
       .length === 1,
   );
-  // A faulty repository must still not expose records through any selector.
   repo.list = () => Promise.resolve([task]);
   const queries: TaskQuery[] = [
     { kind: "all" },
@@ -1882,7 +1881,6 @@ Deno.test("editing requires creator, accepted ownership, or accepted collaborati
     { userId: "UALICE", teamIds: [] },
   );
   assert(await rejection(() => edit("UALICE", task)) instanceof TaskAccessError);
-  // Existing role membership cannot bypass private task visibility.
   await updateTask(task, { viewPerms: ["UCREATOR"] }, reply("11.6"), repo, access);
   assert(await rejection(() => edit("UBOB", invited.task)) instanceof TaskAccessError);
 });

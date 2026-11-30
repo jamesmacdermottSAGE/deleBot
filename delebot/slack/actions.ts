@@ -1,4 +1,6 @@
 import { taskTitle } from "./messages.ts";
+import { queueMessageAction } from "./action_feedback.ts";
+import { TaskLockTimeoutError, withKeyLock } from "../tasks/mutation.ts";
 import {
   delegationEndpoint,
   dispatchDelegation,
@@ -100,7 +102,7 @@ export interface AssignmentSubmission {
   executionId: string;
   recipients?: unknown;
   note?: string;
-  /** Compatibility with delegation dialogs opened before the combined field. */
+
   selectedUsers?: string[];
   teamText?: string;
   selectedTeams?: string[];
@@ -161,7 +163,9 @@ async function boundInvitation(
       batch.workspaceId = await dependencies.resolveWorkspace(task);
       await dependencies.store.save(batch);
     } catch {
-      // Direct/public policies can still be evaluated without group metadata.
+      console.warn(
+        JSON.stringify({ event: "assignment_workspace_unavailable", taskId: task.id }),
+      );
     }
   }
   return { batch, invitation, task };
@@ -190,8 +194,6 @@ async function finishExecution(
   if (
     dependencies.deliveryExecutionId && dependencies.deliveryExecutionId !== executionId
   ) return;
-  // Every invitation created by this function execution belongs to this one task,
-  // including assignments delegated later from a modal.
   const keys = new Set([
     ...Object.keys(bound.task.assignmentEvents ?? {}),
     bound.batch.eventKey,
@@ -231,6 +233,7 @@ async function renderDecision(
   bound: BoundInvitation,
   dependencies: AssignmentDependencies,
   finish = true,
+  refreshDisplays = true,
 ): Promise<void> {
   const decision = bound.invitation.decision;
   const notice = bound.task.deleted
@@ -241,11 +244,14 @@ async function renderDecision(
       }.`,
       sourceChannel: bound.invitation.channelId!,
       sourceThread: bound.invitation.messageTs!,
+      directMessage: true,
+      actorId: bound.invitation.recipientId,
     }
     : decision
     ? {
       eventKey: `${bound.invitation.channelId}:${decision.messageTs}`,
       notifyNewAssignees: decision.kind === "reject",
+      preserveCreationThread: decision.kind === "reject",
       sourceChannel: bound.invitation.channelId!,
       sourceThread: bound.invitation.messageTs!,
       text: `*${
@@ -274,7 +280,7 @@ async function renderDecision(
       !["message_not_found", "message_not_modified"].includes(updated.error ?? "")
     ) throw new Error("Cannot update deleted assignment message.");
     if (finish) await finishExecution(bound, dependencies);
-    if (dependencies.displays) {
+    if (refreshDisplays && dependencies.displays) {
       try {
         await dependencies.displays.refresh(bound.task, notice);
       } catch {
@@ -290,7 +296,7 @@ async function renderDecision(
   }
   if (invitation.closedBy) {
     if (finish) await finishExecution(bound, dependencies);
-    if (dependencies.displays) {
+    if (refreshDisplays && dependencies.displays) {
       try {
         await dependencies.displays.refresh(bound.task, notice);
       } catch {
@@ -308,14 +314,12 @@ async function renderDecision(
     (invitation.status === "accepted" || invitation.status === "delegated") &&
     !await currentAccess(bound, dependencies)
   ) {
-    // A legacy assignment may have been the actor's only viewing permission.
-    // Recheck after the mutation before retaining any task title in this DM.
     invitation.status = "cancelled";
     await dependencies.store.save(bound.batch);
   }
   const channel = invitation.channelId!;
   const ts = invitation.messageTs!;
-  if (invitation.status === "rejected" || invitation.status === "cancelled") {
+  if (invitation.status === "cancelled") {
     if (!invitation.messageRemoved) {
       const result = await dependencies.client.chat.delete({ channel, ts });
       if (!result.ok && result.error !== "message_not_found") {
@@ -324,15 +328,21 @@ async function renderDecision(
       invitation.messageRemoved = true;
       await dependencies.store.save(bound.batch);
     }
-  } else {
-    const status = invitation.status === "accepted"
+  } else if (invitation.status !== "rejected" || !invitation.rejectionNotified) {
+    const status = invitation.status === "rejected"
+      ? "❌ You rejected this task."
+      : invitation.status === "accepted"
       ? "✅ Accepted"
       : `↪️ Delegated to ${
         (invitation.delegatedTo ?? []).map((id) =>
           /^S/.test(id) ? `<!subteam^${id}>` : `<@${id}>`
         ).join(", ")
       }`;
-    const text = `*${escapeNotificationText(bound.task.name)}*\n\n${status}`;
+    const visible = invitation.status !== "rejected" ||
+      await currentAccess(bound, dependencies);
+    const text = `${
+      visible ? `*${escapeNotificationText(bound.task.name)}*` : "Task"
+    }\n\n${status}`;
     const result = await dependencies.client.chat.update({
       channel,
       ts,
@@ -347,9 +357,14 @@ async function renderDecision(
         `Cannot update assignment message: ${result.error ?? "unknown_error"}`,
       );
     }
+    if (invitation.status === "rejected") {
+      invitation.rejectionNotified = true;
+      invitation.rejectionText = text;
+      await dependencies.store.save(bound.batch);
+    }
   }
   if (finish) await finishExecution(bound, dependencies);
-  if (dependencies.displays) {
+  if (refreshDisplays && dependencies.displays) {
     try {
       await dependencies.displays.refresh(bound.task, notice);
     } catch {
@@ -382,6 +397,8 @@ async function deliverDecision(
   bound: BoundInvitation,
   dependencies: AssignmentDependencies,
 ): Promise<AssignmentActionResult> {
+  const rejection = bound.invitation.decision?.kind === "reject" && !bound.task.deleted;
+  if (rejection) await renderDecision(bound, dependencies, false);
   const delivery = await notifyTaskAssignments(
     bound.task,
     bound.batch.workspaceId,
@@ -394,15 +411,13 @@ async function deliverDecision(
       rememberTask: dependencies.rememberTask,
     },
   );
-  // Delivery can cancel squad invitations or remove the rejected invitation.
-  // Preserve those saved changes before rendering this recipient's decision.
   const reconciled = await dependencies.store.get(bound.batch.id);
   const invitation = reconciled?.invitations?.[bound.invitation.recipientId];
   if (reconciled && invitation) {
     bound.batch = reconciled;
     bound.invitation = invitation;
   }
-  await renderDecision(bound, dependencies, !delivery.failed.length);
+  await renderDecision(bound, dependencies, !delivery.failed.length, !rejection);
   if (delivery.failed.length) {
     return {
       ok: false,
@@ -545,8 +560,6 @@ async function applyDecision(
       bound.task = result.task;
     } catch (error) {
       if (error instanceof TaskCommandError || error instanceof TaskAccessError) {
-        // Validation/authorization failures never save a service event. Let the
-        // user correct the modal, retaining intents only for uncertain failures.
         delete bound.invitation.decision;
         await dependencies.store.save(bound.batch);
         return { ok: false, error: error.message };
@@ -560,13 +573,32 @@ async function applyDecision(
     ? "rejected"
     : "delegated";
   if (kind === "delegate") bound.invitation.delegatedTo = decision.assignees;
-  // Retain the modal binding so a Slack retry can finish updating the same DM
-  // after the service mutation or invitation decision has already been saved.
   await dependencies.store.save(bound.batch);
   return await deliverDecision(bound, dependencies);
 }
 
 export async function handleAssignmentAction(
+  action: AssignmentAction,
+  dependencies: AssignmentDependencies,
+): Promise<AssignmentActionResult> {
+  const ref = reference(action.value);
+  if (!ref) return { ok: false, error: "This assignment control is not available." };
+  try {
+    return await withKeyLock(
+      `response:${ref.batchId.split(":").slice(0, 2).join(":")}`,
+      () => handleAssignmentActionUnlocked(action, dependencies),
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof TaskLockTimeoutError
+        ? error.message
+        : "I could not load this assignment. Please retry.",
+    };
+  }
+}
+
+async function handleAssignmentActionUnlocked(
   action: AssignmentAction,
   dependencies: AssignmentDependencies,
 ): Promise<AssignmentActionResult> {
@@ -639,8 +671,6 @@ export async function handleAssignmentAction(
           }
           : { ok: true, interactive: true };
       }
-      // Use the deletion service so Access is checked on the fresh task state,
-      // just as it is for a typed delete command.
       await deleteTask(
         bound.task,
         {
@@ -700,7 +730,13 @@ export async function handleAssignmentAction(
         private_metadata: JSON.stringify({
           ...ref,
           nonce,
-          ...(workerUrl ? { workerUrl, channelId: bound.invitation.channelId } : {}),
+          ...(workerUrl
+            ? {
+              workerUrl,
+              channelId: bound.invitation.channelId,
+              messageTs: bound.invitation.messageTs,
+            }
+            : {}),
         }),
         title: { type: "plain_text", text: "Delegate task" },
         submit: { type: "plain_text", text: "Delegate" },
@@ -993,11 +1029,20 @@ export async function assignmentBlockActionHandler(
     )
   ) {
     try {
-      await dispatch(
-        await delegationEndpoint(client),
-        { kind: "assignment_action", action: submitted },
+      const ref = reference(submitted.value);
+      if (ref?.recipientId !== submitted.userId) throw new Error("Invalid recipient.");
+      await queueMessageAction(
+        client,
         submitted.channelId,
-        submitted.userId,
+        submitted.messageTs,
+        body.message as { text?: string; blocks?: MessageBlocks } | undefined,
+        async () =>
+          dispatch(
+            await delegationEndpoint(client),
+            { kind: "assignment_action", action: submitted },
+            submitted.channelId,
+            submitted.userId,
+          ),
       );
       return;
     } catch {
@@ -1019,7 +1064,7 @@ export async function assignmentBlockActionHandler(
 }
 
 export async function assignmentViewSubmissionHandler(
-  { body, view }: ViewSubmissionContext<Record<string, unknown>>,
+  { body, view, client }: ViewSubmissionContext<Record<string, unknown>>,
   dispatch = dispatchDelegation,
 ) {
   const values = view.state.values;
@@ -1040,7 +1085,16 @@ export async function assignmentViewSubmissionHandler(
         option.value
       ) ?? [],
   };
-  const result = await queueDelegationSubmission(submission, dispatch);
+  const result = await queueDelegationSubmission(
+    submission,
+    async (url, payload, channel, user) => {
+      const metadata = JSON.parse(submission.privateMetadata);
+      const send = () => dispatch(url, payload, channel, user);
+      if (client && typeof metadata.messageTs === "string") {
+        await queueMessageAction(client, channel, metadata.messageTs, undefined, send);
+      } else await send();
+    },
+  );
 
   return result.ok ? { response_action: "clear" as const } : {
     response_action: "errors" as const,
@@ -1053,7 +1107,6 @@ export async function assignmentViewSubmissionHandler(
   };
 }
 
-/** Only local input validation and one durable handoff belong on the modal deadline. */
 export async function queueDelegationSubmission(
   submission: AssignmentSubmission,
   dispatch = dispatchDelegation,
@@ -1098,7 +1151,6 @@ export async function queueDelegationSubmission(
   }
 }
 
-/** The webhook is not an authorization source: verify its invitation and nonce again. */
 export async function runQueuedDelegation(
   submission: AssignmentSubmission,
   dependencies: AssignmentDependencies,
@@ -1130,8 +1182,6 @@ export async function runQueuedDelegation(
         ...message,
         thread_ts: bound.invitation.messageTs!,
       });
-      // The delegation may have committed and removed its source invitation
-      // before a later notification failed. Still give the sender a recovery path.
       if (!sent.ok) {
         const fallback = await dependencies.client.chat.postMessage(message);
         if (!fallback.ok) throw new Error("Cannot report delegation failure.");
@@ -1156,7 +1206,6 @@ export async function runQueuedDelegation(
   return result;
 }
 
-/** Reauthenticate queued button actions against their original invitation. */
 export async function runQueuedAssignmentAction(
   action: AssignmentAction,
   dependencies: AssignmentDependencies,
