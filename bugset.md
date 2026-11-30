@@ -10,6 +10,7 @@
   - [Bug Set 3](#bug-set-3)
   - [Bug Set 4](#bug-set-4)
   - [Bug Set 5](#bug-set-5)
+  - [Bug Set 6](#bug-set-6)
 
 ## Key
 
@@ -22,8 +23,8 @@
 - `^` means "updates task"
 - `^^` means "makes request update"
 - `^+ , ^!` means "accepts/rejects update request"
-- `*` means "blocks a field"
-- `**` means "requests a change to a field"
+- `*` means "blocks a field from being amended" (unless user has access)
+- `**` means "sets field alteration to request only" (unless user has access)
 - `||` separates task trees that remain related
 
 ## Bug Set 1
@@ -195,3 +196,108 @@
 - Keep deletion notifications current and avoid stacking consecutive duplicate notifications for the same task. For the sequence `t1,t2,t1,t1,t1,t2,t1,t1,t1,t1`, if `t1` is deleted, the notifications should be `t1 DELETED, t2, t1 DELETED, t2, t1 DELETED`, rather than a deletion message for every occurrence. Update existing notifications instead of sending a new message each time a task is deleted.
 - Add `||` to the documentation to separate task trees that are still related to one another.
 - For `x^(name = 't') || x^(name = 't')`, the second tree is not accepted. The bot reports that the task already exists and then displays the task, whether the user is editing a task to use an existing name or creating a task with an existing name.
+
+## Bug Set 6
+
+- x -> y! | x^(delete) , y is receiving a new notification for this task that it has been deleted, even though they have rejected the task and have no involvement in it
+- Make new date keywords : using tomorrow will update the task with tomorrows date rather than ‘tomorrow’ this goes for days too ie 3 days updates to the date in 3 days. Not using a keyphrase, allows anything else, ie due soonish
+- x -> y(t1+,t2!) still results in errors when performed in quick succession :
+
+  ```text
+  I could not finish this assignment response. Retry it, or use the task's thread. The saved task state will be checked before applying it again.
+
+  2026-11-30 13:17:09 [error] [Fn0CE0CG6C0M] (Trace=Tr0CN0EFT0JE) Function 'Handle a DeleBot task command' (app function) failed
+          Slack is refusing messages in this DM. Restart DeleBot and check that the app Messages tab allows messages. Your saved task changes are retained.
+  2026-11-30 13:17:09 [error] [Wf0CE5FQ82CS] (Trace=Tr0CN0EFT0JE) Workflow step 'Handle a DeleBot task command' failed
+  2026-11-30 13:17:09 [error] [Wf0CE5FQ82CS] (Trace=Tr0CN0EFT0JE) Workflow 'DeleBot replies' failed
+          Slack is refusing messages in this DM. Restart DeleBot and check that the app Messages tab allows messages. Your saved task changes are retained.
+  2026-11-30 13:17:09 [error] [Fn0CDQA0AD71] (Trace=Tr0CN0EFT0JE) Function 'DeleBot replies' (workflow function) failed
+          Slack is refusing messages in this DM. Restart DeleBot and check that the app Messages tab allows messages. Your saved task changes are retained.
+  ```
+
+- (From bs5) - delete all and delete responses should ensure all open requests are closes and updated. x -> y | x^(delete) , y’s ability to accept/reject request remains open when that message should be deleted
+- Make clear do the same thing as space
+- Make a new document named bugReports, that will give some detailed info or questions in bugset ie when a bug has a question Is it possible for the bot to send a message without notification? User shoudnt be notified when they run command space for example. It will write the question then response in this document, so when ai fixes a bugset, it will perform fixes and provide details on things like these
+- (From bs5) - Your response was saved, but some assignment messages could not be delivered or updated. Retry this response, or update the task to retry delivery. has turned into: The task was saved, but some assignment notifications could not be delivered. DeleBot will retry pending notifications when you next update this task. ??
+- bot is still very very slow
+- x(t) | y^^(delete) | x^! gives x message :
+
+  ```text
+  Only visible to you
+  The response was saved, but some messages could not be updated. Try again.
+  ```
+
+- (From bs5) - assign keyword should add assignees not replace the current one, edit assign should replace all current assignees with users that follow ie x -> y+ | x -> z+ = t(y,z) but x -> y+ | x^(-> z+) = t(z) , still not working, assign me is removing the previous assignee
+- Error on console:
+
+  ```json
+  {"event":"slack_call_failed","operation":"dm_context.put","error":"team_quota_exceeded"}
+  ```
+
+- In thread, for x^(f) they should not be told who it is amended by in their own thread ie:
+
+  ```text
+  access @JamesM2
+  :memo: t2 Access updated. Amended by @sd0ce7evgx09_user.
+  ```
+
+  For x -> y+ | x^(access y) y gets t2 Access updated. Amended by @sd0ce7evgx09_user. but should get unique message saying that they have been granted access to t2 here
+- Thread tasks are not staying in date, for both y updating t and even assignments as shown
+
+  ```text
+  task t2 assign @JamesM2
+  Created task #487001913926051.
+
+  Task #487001913926051: t2
+  Assignees: @JamesM2 :hourglass_flowing_sand: Pending
+  Description:
+  Due:
+  Priority:
+  Access: @sd0ce7evgx09_user
+  Links:
+  Jira:
+  GitHub:
+  Created by: @sd0ce7evgx09_user
+  Completed:
+  ━━━━━━━━━━━━━━━━━━━━
+  t2 @JamesM2 :white_check_mark: Assignment accepted.
+  access @JamesM2
+  :memo: t2 Access updated. Amended by @sd0ce7evgx09_user.this is still showing when y updated p to 1, and as shown, assignee is pending despite showing that they accepted
+  ```
+
+- Block command its completely removing the field from viewing. It should still be viewable but not amendable to assignees with no access
+- All delebot dms should be appropriately seperated, it looks a bit of a mess right now
+- Add unblock and remove requests which can be used to remove block and requests restrictions
+- requests doesnt work
+
+  ```text
+  requests link
+  t
+
+  You already have access to change these fields directly.requests should change fields to only be changeable by users with access, those without access can request this field to be changed
+  ```
+
+- Delegate doesnt even work anymore, clicking on it updates to processing response but nothing happens
+- (From bs5) - While the buttons do update to processing response after one is clicked, pressing delegate, reject ,(delegation page opens), close delegate page, the reject is then processed. Button update is ideally instant and users cannot click multiple. If not possible, whatever is clicked first is counted, all buttons clicks after are voided
+- (From bs5) - When a task is deleted, notification stack needs to be sorted. For notifications about : t1,t2,t1,t1,t1, t2, t1, t1, t1, t1 and t1 deleted, notifications should be up to date, currently the user receives
+
+  ```text
+  :wastebasket: Deleted by @JamesM2.
+  t2
+
+  :wastebasket: Deleted by @JamesM2.
+  t2
+
+  :wastebasket: Deleted by @JamesM2.but there should only be 1 message about the same task being deleted consecutively so for t1,t2,t1,t1,t1, t2, t1, t1, t1, t1, we should get t1 DELETED, t2, t1 DELETED, t2, t1 DELETED rather than deletion message after deletion message.
+  These messages also stack up as new messages are sent out when a task is deleted
+  ```
+
+- (From bs5) - x^(name = 't') || x^(name = 't') , second tree isnt accepted and task isnt created as user is either trying to edit the task to have the same name or creating a task with an existing name. When user does this, bot shows task already exists, then prints the task
+- (From bs5) - Tasks can have keywords in their name, provided they are capitalised task Assign should create task named Assign, no error or problem responses should change, jsut allow for this to happen
+
+  ```text
+  task Assign
+  A task needs a name immediately after task. Quote names containing field words, e.g. task "Review due dates". Run task ? for help.
+  ```
+
+- Message bugs
