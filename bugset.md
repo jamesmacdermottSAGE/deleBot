@@ -25,12 +25,13 @@
 - `^^` means "makes request update"
 - `^+ , ^!` means "accepts/rejects update request"
 - `*` means "blocks a field from being amended" (unless user has access)
-- `**` means "sets field alteration to request only" (unless user has access)
+- `**` means "sets field alteration to request only" (unless user has access)s
 - `||` separates task trees that remain related
 - `close` means closes all open requests made by the user ie. deletion collaboration etc.
 - `x(t)` means user `x` creates task `t`
 - `t(x)` means task `t` is assigned to user `x`
 - `x , y, z, x1, x2, ...` = users , `t, t1, t2, ...` = task, `f, f1, f2, ...` = arbitrary fields of a task
+- `=` means results in. This does not change the flow, but is instead can be used as an indicator for current task state
 
 ## Bug Set 1
 
