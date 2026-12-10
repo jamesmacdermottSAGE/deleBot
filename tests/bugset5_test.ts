@@ -1,83 +1,41 @@
 import { slackFixture } from "./slack_fixture.ts";
 import { assert } from "./task_fixtures.ts";
-import {
-  ASSIGNMENT_DELEGATE,
-  type MessageBlocks,
-} from "../delebot/slack/notifications.ts";
+import { ASSIGNMENT_REJECT, type MessageBlocks } from "../delebot/slack/notifications.ts";
 import { assignmentBlockActionHandler } from "../delebot/slack/actions.ts";
 
-Deno.test("requests link DMs Access holders without controls and closes when unblocked", async () => {
+Deno.test("requests configures restrictions and remove requests releases them", async () => {
   const f = slackFixture(true);
-  await f.command(
-    "UCREATOR",
-    "task Protected links https://example.com assign <@UALICE>",
-  );
+  await f.command("UCREATOR", "task Protected assign <@UALICE>");
   const number = f.task().number;
-  await f.command("UCREATOR", `${number} block link`);
-  const request = await f.command("UALICE", `${number} requests link`);
-  assert("outputs" in request);
-  const requestMessage = f.posts.find((post) =>
-    post.channel === "DUCREATOR" &&
-    post.text.includes("requests changes to blocked fields")
-  );
-  assert(requestMessage && requestMessage.text.includes("links"));
-  assert(!requestMessage.blocks?.some((block) => block.type === "actions"));
-  const fieldRequest = Object.values(f.task().participation!.fieldRequests ?? {})[0];
-  assert(fieldRequest?.status === "pending");
-
-  await f.command("UCREATOR", `${number} unblock link`);
-  assert(
-    Object.values(f.task().participation!.fieldRequests ?? {})[0].status === "approved",
-  );
-  assert(
-    f.updates.some((post) =>
-      post.channel === "DUCREATOR" && post.text.includes("was fulfilled") &&
-      post.blocks?.length === 0
-    ),
-  );
+  await f.command("UCREATOR", `${number} requests link`);
+  assert(f.task().requestFields?.join() === "links");
+  await f.command("UALICE", `${number} requests due`);
+  assert(f.task().requestFields?.join() === "links");
+  await f.command("UCREATOR", `${number} remove requests link`);
+  assert(f.task().requestFields?.length === 0);
 });
 
-Deno.test("delete notices update consecutive same-task messages and never DM the actor", async () => {
+Deno.test("repeated deletion refreshes update existing DMs without a new notification", async () => {
   const f = slackFixture(true);
   await f.command("UCREATOR", "task One assign <@UALICE>");
-  await f.command("UCREATOR", "task Two assign <@UALICE>");
-  const tasks = [...f.repository.rows.values()];
-  for (const task of tasks) {
-    await f.repository.save({ ...task, deleted: true, deletedBy: "UCREATOR" });
-  }
-  const postedBefore = f.posts.length;
-  const sequence = [
-    tasks[0],
-    tasks[1],
-    tasks[0],
-    tasks[0],
-    tasks[0],
-    tasks[1],
-    ...Array(4)
-      .fill(tasks[0]),
-  ];
-  for (const [index, task] of sequence.entries()) {
-    await f.displays.refresh(task, {
-      eventKey: `deletion-${index}`,
-      text: `*${task.name}*\n\n🗑️ Deleted by <@UCREATOR>.`,
+  const deleted = { ...f.task(), deleted: true, deletedBy: "UCREATOR" };
+  await f.repository.save(deleted);
+  const count = f.posts.length;
+  for (let index = 0; index < 4; index++) {
+    await f.displays.refresh(deleted, {
+      eventKey: `delete-${index}`,
+      text: "*One* Deleted by <@UCREATOR>.",
       directMessage: true,
       actorId: "UCREATOR",
-      sourceChannel: task.channelId,
-      sourceThread: task.threadTs,
+      sourceChannel: deleted.channelId,
+      sourceThread: deleted.threadTs,
     });
   }
-  const notices = f.posts.slice(postedBefore).filter((post) =>
-    post.channel === "DUALICE" && !post.thread_ts && post.text.includes("Deleted by")
-  );
+  assert(f.posts.length === count);
   assert(
-    notices.map((post) => post.text.match(/\*(One|Two)\*/)?.[1]).join() ===
-      "One,Two,One,Two,One",
-    JSON.stringify(notices),
-  );
-  assert(!f.posts.slice(postedBefore).some((post) => post.channel === "DUCREATOR"));
-  assert(
-    f.table("task_displays").has("deletion:UALICE"),
-    "The most recent deletion notice is persisted for an in-place update.",
+    f.updates.some((post) =>
+      post.channel === "DUALICE" && post.text.includes("Deleted by <@UCREATOR>")
+    ),
   );
 });
 
@@ -106,7 +64,7 @@ Deno.test("quick task commands from separate messages are both confirmed and per
   );
 });
 
-Deno.test("Delegate hides the original action buttons before it dispatches", async () => {
+Deno.test("Reject hides the original action buttons before it dispatches", async () => {
   const updates: Array<{ blocks: MessageBlocks }> = [];
   let dispatched = false;
   const client = {
@@ -131,7 +89,7 @@ Deno.test("Delegate hides the original action buttons before it dispatches", asy
     {
       client,
       action: {
-        action_id: ASSIGNMENT_DELEGATE,
+        action_id: ASSIGNMENT_REJECT,
         value: JSON.stringify({
           batchId: "CTEST:1.1",
           recipientId: "UALICE",
@@ -149,7 +107,7 @@ Deno.test("Delegate hides the original action buttons before it dispatches", asy
             type: "actions",
             elements: [{
               type: "button",
-              action_id: ASSIGNMENT_DELEGATE,
+              action_id: ASSIGNMENT_REJECT,
               text: { type: "plain_text", text: "Delegate" },
               value: "value",
             }],

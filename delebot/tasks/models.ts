@@ -34,6 +34,7 @@ export interface TaskInput {
   viewPerms?: string[];
   editPerms?: string[];
   blockedFields?: TaskField[];
+  requestFields?: TaskField[];
 }
 export interface TaskAccess {
   userId: string;

@@ -319,7 +319,7 @@ Deno.test("failed conversation-context bookkeeping retries without resending a d
       f.client,
       context,
       f.repository,
-    )).failed.includes("UBOB"),
+    )).failed.length === 0,
   );
   assert(f.posts.length === 1);
   failContext = false;

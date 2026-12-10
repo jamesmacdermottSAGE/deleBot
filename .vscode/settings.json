@@ -1,4 +1,26 @@
 {
     "deno.enable": true,
-    "deno.config": "./deno.jsonc"
+    "deno.config": "./deno.jsonc",
+    "cSpell.words": [
+        "bounceback",
+        "bugset",
+        "buttom",
+        "capitalised",
+        "CDQA",
+        "CGQU",
+        "CHHJL",
+        "delebot",
+        "doesnt",
+        "evgx",
+        "isnt",
+        "jsut",
+        "keyphrase",
+        "requestee",
+        "seperated",
+        "seperation",
+        "shoudnt",
+        "shouldnt",
+        "Slackbot",
+        "soonish"
+    ]
 }

@@ -572,7 +572,7 @@ Deno.test("reassignment replaces the old owner's invitation with a distinct resp
   await notifyTaskAssignments(accepted.task, "TWORKSPACE", f.client, f.store, delivery);
   const reassigned = await updateTask(
     accepted.task,
-    { assignees: ["UBOB"] },
+    { set: { assignees: ["UBOB"] } },
     { ...context, messageTs: "2.2" },
     repository,
     access,

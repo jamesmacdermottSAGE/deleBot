@@ -122,15 +122,15 @@ Deno.test("display refresh removes revoked private copies and marks deleted task
   );
 });
 
-Deno.test("task descriptions omit blocked fields and do not reveal the blocked-field list", async () => {
+Deno.test("task descriptions show blocked fields without exposing restriction metadata", async () => {
   const f = await fixture();
   const text = formatTask({
     ...f.task,
     blockedFields: ["links", "priority", "description"],
   });
-  assert(!text.includes("*Links:*"));
-  assert(!text.includes("*Priority:*"));
-  assert(!text.includes("*Description:*"));
+  assert(text.includes("*Links:*"));
+  assert(text.includes("*Priority:*"));
+  assert(text.includes("*Description:*"));
   assert(!text.includes("Blocked fields"));
   assert(text.includes("*Assignees:*"));
 });
@@ -361,7 +361,9 @@ for (const variant of ["person", "team", "returned", "note", "creator-return"]) 
     ) {
       assert(after.includes(action));
     }
-    const originalValue = JSON.parse(originalButtons)[1].elements[0].value;
+    const originalValue = (JSON.parse(originalButtons) as MessageBlocks).find((block) =>
+      block.type === "actions"
+    )!.elements[0].value;
     assert(after.includes(originalValue.replaceAll('"', '\\"')));
     messages.set("DALICE:10.1", { text: "Plain task card", blocks: [] });
     assert(await displays.refresh(task) === 0);

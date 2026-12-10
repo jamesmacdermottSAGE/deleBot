@@ -293,6 +293,7 @@ function validateBatch(value: unknown, expectedId: string): NotificationBatch {
 }
 
 export class SlackNotificationStore implements NotificationStore {
+  private saved = new Map<string, string>();
   constructor(private readonly client: NotificationDatastoreClient) {}
 
   async get(id: string): Promise<NotificationBatch | null> {
@@ -306,7 +307,9 @@ export class SlackNotificationStore implements NotificationStore {
     );
     if (!result.ok) throw new Error("Cannot read assignment notification state.");
     if (!result.item || Object.keys(result.item).length === 0) return null;
-    return this.fromRecord(result.item, id);
+    const batch = this.fromRecord(result.item, id);
+    this.saved.set(id, JSON.stringify(batch));
+    return batch;
   }
 
   fromRecord(item: Record<string, unknown>, id: string): NotificationBatch {
@@ -324,6 +327,8 @@ export class SlackNotificationStore implements NotificationStore {
 
   async save(batch: NotificationBatch): Promise<void> {
     const valid = validateBatch(batch, batch.id);
+    const signature = JSON.stringify(valid);
+    if (this.saved.get(batch.id) === signature) return;
     const { id, taskId, eventKey, ...state } = valid;
     const result = await retrySlack(
       "assignment_notifications.put",
@@ -339,6 +344,7 @@ export class SlackNotificationStore implements NotificationStore {
         }),
     );
     if (!result.ok) throw new Error("Cannot save assignment notification state.");
+    this.saved.set(batch.id, signature);
   }
 }
 
@@ -370,16 +376,39 @@ function isCurrentAssignment(task: NotificationTask, access: TaskAccess): boolea
   );
 }
 
-function currentBinding(
+export function currentBinding(
   task: NotificationTask,
   batch: NotificationBatch,
   userId: string,
+  pendingOnly = false,
 ): boolean {
-  if (!task.assignmentTree || !batch.invitationKeys?.length) return true;
+  if (!task.assignmentTree || !batch.invitationKeys?.length) {
+    return !pendingOnly || task.assignmentResponses?.[userId]?.status !== "accepted";
+  }
   return Object.values(task.assignmentTree.nodes).some((node) =>
-    node.principalId === userId && ["pending", "accepted"].includes(node.status) &&
+    node.principalId === userId && (pendingOnly
+      ? node.status === "pending"
+      : ["pending", "accepted"].includes(node.status)) &&
     batch.invitationKeys!.includes(assignmentInvitationKey(node))
   );
+}
+
+export function assignmentAcceptedBy(
+  task: NotificationTask,
+  batch: NotificationBatch,
+  userId: string,
+): string | undefined {
+  const tree = task.assignmentTree;
+  if (!tree) return undefined;
+  const bindings = Object.values(tree.nodes).filter((node) =>
+    node.principalId === userId &&
+    (!batch.invitationKeys?.length ||
+      batch.invitationKeys.includes(assignmentInvitationKey(node)))
+  );
+  return Object.values(tree.nodes).find((node) =>
+    node.status === "accepted" &&
+    bindings.some((binding) => (binding.round ?? 0) === (node.round ?? 0))
+  )?.principalId ?? tree.acceptedBy;
 }
 
 async function updateInvitation(
@@ -471,8 +500,10 @@ async function reconcileInvitations(
       }
       if (
         task.assignmentTree?.acceptedBy &&
-        (invitation.recipientId !== task.assignmentTree.acceptedBy ||
-          invitation.status === "pending") &&
+        (!currentBinding(task, batch, invitation.recipientId) ||
+          !isCurrentAssignment(task, { userId: invitation.recipientId, teamIds: [] }) ||
+          (invitation.status === "pending" &&
+            task.assignmentResponses?.[invitation.recipientId]?.status === "accepted")) &&
         !task.deleted &&
         client.chat.update
       ) {
@@ -486,13 +517,16 @@ async function reconcileInvitations(
         if (
           access.userId === invitation.recipientId && canViewTask(task as Task, access)
         ) {
-          if (invitation.closedBy !== task.assignmentTree.acceptedBy) {
+          const acceptedBy = assignmentAcceptedBy(task, batch, invitation.recipientId)!;
+          if (invitation.closedBy !== acceptedBy) {
             const result = await updateInvitation(client, {
               channel: invitation.channelId,
               ts: invitation.messageTs,
-              text: `*${
-                escape(task.name)
-              }*\n\n✅ Accepted by <@${task.assignmentTree.acceptedBy}>. This invitation is closed.`,
+              text: `*${escape(task.name)}*\n\n✅ Accepted by <@${acceptedBy}>. ${
+                invitation.recipientId === acceptedBy
+                  ? "You own this task."
+                  : "This invitation is closed."
+              }`,
               blocks: [],
             });
             if (
@@ -502,8 +536,8 @@ async function reconcileInvitations(
               failed.add(invitation.recipientId);
               continue;
             }
-            invitation.closedBy = task.assignmentTree.acceptedBy;
-            invitation.status = invitation.recipientId === task.assignmentTree.acceptedBy
+            invitation.closedBy = acceptedBy;
+            invitation.status = invitation.recipientId === acceptedBy
               ? "accepted"
               : "cancelled";
             batch.cancelled = [...new Set([...batch.cancelled, invitation.recipientId])];
@@ -640,9 +674,11 @@ export function assignmentBlocks(
 ): MessageBlocks {
   const value = invitationValue(batch, invitation);
   return [
+    { type: "divider" },
     ...messageSections(text),
     {
       type: "actions",
+      block_id: `assignment:${invitation.id}:${invitation.modalNonce ?? "initial"}`,
       elements: [
         {
           type: "button",
@@ -978,7 +1014,9 @@ async function notifyAssignmentsUnlocked(
           await store.save(batch);
           interactive ||= invitation.executionId === context.executionId;
           if (context.rememberTask) {
-            await context.rememberTask(dm.channel.id, sent.ts, recipient, task.id);
+            await context.rememberTask(dm.channel.id, sent.ts, recipient, task.id).catch(
+              () => undefined,
+            );
           }
           continue;
         }
@@ -994,9 +1032,8 @@ async function notifyAssignmentsUnlocked(
           : { userId: recipient, teamIds: [] };
         if (
           !latest || latest.deleted || latest.completed ||
-          latest.assignmentTree?.acceptedBy ||
           !isCurrentAssignment(latest, freshAccess) ||
-          !currentBinding(latest, batch, recipient)
+          !currentBinding(latest, batch, recipient, true)
         ) {
           batch.cancelled = [...new Set([...batch.cancelled, recipient])];
           if (invitation) invitation.status = "cancelled";

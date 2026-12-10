@@ -542,7 +542,7 @@ Deno.test("only the addressing mention is removed from task content", async () =
       ...event,
       channel_type: "dm",
       message_ts: "10.1",
-      text: command,
+      text: command.replace("Check bot", "Check bot again"),
     },
     client,
     repo,

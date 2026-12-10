@@ -14,13 +14,26 @@ function workflowState(
   value: unknown,
 ): Pick<
   Task,
-  "assignmentTree" | "assignmentEventNodes" | "participation" | "blockedFields"
+  | "assignmentTree"
+  | "assignmentEventNodes"
+  | "participation"
+  | "blockedFields"
+  | "requestFields"
 > {
   if (value === undefined) return {};
   if (typeof value !== "string") throw new Error("Invalid task workflow state.");
   const state = JSON.parse(value);
   if (!state || typeof state !== "object" || Array.isArray(state)) {
     throw new Error("Invalid task workflow state.");
+  }
+  if (
+    state.requestFields !== undefined &&
+    (!Array.isArray(state.requestFields) ||
+      !state.requestFields.every((field: unknown) =>
+        TASK_FIELDS.includes(field as typeof TASK_FIELDS[number])
+      ))
+  ) {
+    throw new Error("Invalid request-only task fields.");
   }
   if (
     state.blockedFields !== undefined &&
@@ -39,6 +52,9 @@ function workflowState(
       ))
   ) throw new Error("Invalid assignment event bindings.");
   return {
+    ...(state.requestFields
+      ? { requestFields: [...new Set(state.requestFields)] as Task["requestFields"] }
+      : {}),
     ...(state.blockedFields
       ? { blockedFields: [...new Set(state.blockedFields)] as Task["blockedFields"] }
       : {}),
@@ -287,11 +303,12 @@ function toRecord(task: Task): Record<string, unknown> {
   return {
     id: task.id,
     ...((task.assignmentTree || task.participation || task.assignmentEventNodes ||
-        task.blockedFields)
+        task.blockedFields || task.requestFields)
       ? {
         workflow_state: JSON.stringify({
           assignmentTree: task.assignmentTree,
           blockedFields: task.blockedFields,
+          requestFields: task.requestFields,
           participation: task.participation,
           assignmentEventNodes: task.assignmentEventNodes,
         }),

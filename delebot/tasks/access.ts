@@ -78,11 +78,16 @@ export const canManageTask = canEditTask;
 
 export function canDelegateTask(task: Task, access: TaskAccess): boolean {
   if (!canAccessTask(task, access)) return false;
-  if (task.blockedFields?.includes("assignees") && !canManageTask(task, access)) {
+  if (
+    [...task.blockedFields ?? [], ...task.requestFields ?? []].includes("assignees") &&
+    !canManageTask(task, access)
+  ) {
     return false;
   }
   if (task.assignmentTree?.acceptedBy) {
-    return task.assignmentTree.acceptedBy === access.userId;
+    return Object.values(task.assignmentTree.nodes).some((node) =>
+      node.principalId === access.userId && ["pending", "accepted"].includes(node.status)
+    );
   }
   return task.assignees.includes(access.userId) || task.assignees.includes("all") ||
     task.teams.some((id) => access.teamIds.includes(id));

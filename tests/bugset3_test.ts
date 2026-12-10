@@ -128,7 +128,7 @@ Deno.test("a stale read-only DM is reopened and its reply is sent without an inv
 Deno.test("space replaces clear, reopen aliases incomplete, and rejection notes parse", () => {
   assert(
     parseTaskCommand("space").kind === "space" &&
-      parseTaskCommand("clear").kind === "unknown",
+      parseTaskCommand("clear").kind === "space",
   );
   for (const text of ["reopen", "123 reopen", "edit reopen"]) {
     const parsed = parseTaskCommand(text);

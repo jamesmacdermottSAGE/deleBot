@@ -28,7 +28,9 @@ function mention(userId: string): string {
 function assignees(task: Task, teamNames: Record<string, string>): string {
   if (task.assignmentTree) {
     const tree = task.assignmentTree;
-    if (tree.acceptedBy) return `${mention(tree.acceptedBy)} ✅ Accepted`;
+    if (tree.acceptedBy && task.assignees.length === 1) {
+      return `${mention(tree.acceptedBy)} ✅ Accepted`;
+    }
     const active = new Map<string, boolean>();
     const live = (id: string): boolean => {
       if (active.has(id)) return active.get(id)!;
@@ -54,7 +56,11 @@ function assignees(task: Task, teamNames: Record<string, string>): string {
             : `Team ${node.principalId}`,
         )
         : mention(node.principalId);
-      const state = node.status === "delegated" ? "↪️ Delegated" : "⏳ Pending";
+      const state = node.status === "accepted"
+        ? "✅ Accepted"
+        : node.status === "delegated"
+        ? "↪️ Delegated"
+        : "⏳ Pending";
       lines.push(`${"  ".repeat(Math.min(depth, 2))}${label} ${state}`);
       for (const child of node.children) render(child, depth + 1);
     };
@@ -154,11 +160,10 @@ export function formatTask(
   teamNames: Record<string, string> = {},
   showNumber = true,
 ): string {
-  const blocked = new Set(task.blockedFields ?? []);
   return [
     showNumber ? `*Task #${task.number}: ${escapeText(task.name)}*` : taskTitle(task),
-    ...(!blocked.has("assignees") ? [`*Assignees:* ${assignees(task, teamNames)}`] : []),
-    ...(!blocked.has("assignees") ? declinedSummary(task) : []),
+    `*Assignees:* ${assignees(task, teamNames)}`,
+    ...declinedSummary(task),
     ...(task.participation &&
         Object.entries(task.participation.collaborators).some(([, entry]) =>
           entry.status === "accepted"
@@ -171,43 +176,25 @@ export function formatTask(
         }`,
       ]
       : []),
-    ...(!blocked.has("description")
-      ? [`*Description:* ${task.description ? escapeText(task.description) : ""}`]
-      : []),
-    ...(!blocked.has("dueDate") ? [`*Due:* ${dueDate(task.dueDate)}`] : []),
-    ...(!blocked.has("priority")
-      ? [
-        `*Priority:* ${
-          task.priority == null
-            ? ""
-            : `${task.priority}${
-              task.priority === 1 ? " ❗❗" : task.priority === 2 ? " ❗" : ""
-            }`
-        }`,
-      ]
-      : []),
-    ...(!blocked.has("editPerms")
-      ? [`*Access:* ${permissions(task.editPerms, teamNames)}`]
-      : []),
-    ...(!blocked.has("links")
-      ? [task.links.length ? `*Links:*\n${task.links.map(link).join("\n")}` : "*Links:* "]
-      : []),
-    ...(!blocked.has("jiraLinks")
-      ? [
-        task.jiraLinks?.length
-          ? `*Jira:*\n${task.jiraLinks.map(link).join("\n")}`
-          : "*Jira:* ",
-      ]
-      : []),
-    ...(!blocked.has("githubLinks")
-      ? [
-        task.githubLinks?.length
-          ? `*GitHub:*\n${task.githubLinks.map(link).join("\n")}`
-          : "*GitHub:* ",
-      ]
-      : []),
+    `*Description:* ${task.description ? escapeText(task.description) : ""}`,
+    `*Due:* ${dueDate(task.dueDate)}`,
+    `*Priority:* ${
+      task.priority == null
+        ? ""
+        : `${task.priority}${
+          task.priority === 1 ? " ❗❗" : task.priority === 2 ? " ❗" : ""
+        }`
+    }`,
+    `*Access:* ${permissions(task.editPerms, teamNames)}`,
+    task.links.length ? `*Links:*\n${task.links.map(link).join("\n")}` : "*Links:* ",
+    task.jiraLinks?.length
+      ? `*Jira:*\n${task.jiraLinks.map(link).join("\n")}`
+      : "*Jira:* ",
+    task.githubLinks?.length
+      ? `*GitHub:*\n${task.githubLinks.map(link).join("\n")}`
+      : "*GitHub:* ",
     `*Created by:* ${mention(task.createdBy)}`,
-    ...(!blocked.has("completed") ? [`*Completed:* ${task.completed ? "✅" : ""}`] : []),
+    `*Completed:* ${task.completed ? "✅" : ""}`,
     "━━━━━━━━━━━━━━━━━━━━",
   ].join("\n\n");
 }
@@ -236,6 +223,10 @@ export function messageSections(text: string): Array<{
     type: "section",
     text: { type: "mrkdwn", text: part },
   }));
+}
+
+export function separatedSections(text: string) {
+  return [{ type: "divider" as const }, ...messageSections(text)];
 }
 
 export function splitTaskReply(text: string): string[] {

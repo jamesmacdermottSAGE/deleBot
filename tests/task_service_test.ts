@@ -75,6 +75,7 @@ Deno.test("mixed assignment deduplicates people and teams and permits delegation
   const delegated = await createTask(
     {
       ...input,
+      name: "Delegated",
       assignees: ["UALICE"],
       viewPerms: ["UCREATOR", "UALICE"],
       editPerms: ["UCREATOR", "UALICE"],
@@ -101,7 +102,12 @@ Deno.test("replayed and concurrent events preserve stable references without dup
   const results = await Promise.all([
     createTask(input, context, repo, access),
     createTask(input, context, repo, access),
-    createTask(input, { ...context, channelId: "COTHER" }, repo, access),
+    createTask(
+      { ...input, name: "Other source" },
+      { ...context, channelId: "COTHER" },
+      repo,
+      access,
+    ),
   ]);
   assert(repo.rows.size === 2 && results[0].task.number === results[1].task.number);
   assert(results[0].task.number !== results[2].task.number);
@@ -110,7 +116,7 @@ Deno.test("replayed and concurrent events preserve stable references without dup
   assert(!retried.created && !retried.task.completed && writes === repo.writes);
 });
 
-Deno.test("distinct source messages may create tasks with the same name", async () => {
+Deno.test("distinct source messages reuse an existing visible task with the same name", async () => {
   const repo = new MemoryTaskRepository();
   const [first, second] = await Promise.all([
     createTask({ ...input, name: "Repeat" }, context, repo, access),
@@ -121,9 +127,9 @@ Deno.test("distinct source messages may create tasks with the same name", async 
       access,
     ),
   ]);
-  assert(first.created && second.created);
-  assert(first.task.id !== second.task.id && first.task.name === second.task.name);
-  assert((await listTasks({ kind: "name", name: "Repeat" }, access, repo)).length === 2);
+  assert(first.created && !second.created);
+  assert(first.task.id === second.task.id && first.task.name === second.task.name);
+  assert((await listTasks({ kind: "name", name: "Repeat" }, access, repo)).length === 1);
 });
 
 Deno.test("explicit viewer policies grant access but every selector excludes strangers", async () => {
@@ -217,6 +223,7 @@ Deno.test("revoked viewer group membership removes access unless explicitly perm
   await createTask(
     {
       ...input,
+      name: "Explicit viewer",
       assignees: ["UOTHER", "SFRONTEND"],
       viewPerms: ["UCREATOR", "UOTHER", "SFRONTEND"],
     },
@@ -1776,7 +1783,7 @@ Deno.test("Access holders can explicitly reassign an owned task with fresh permi
   );
   const reassigned = await updateTask(
     accepted.task,
-    { assignees: ["UBOB"] },
+    { set: { assignees: ["UBOB"] } },
     reply("10.1", other.userId),
     repo,
     other,

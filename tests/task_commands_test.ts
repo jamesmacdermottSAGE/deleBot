@@ -392,7 +392,7 @@ Deno.test("scalar values are strict and conflicting repeated fields reject the w
   equal(parseTaskCommand("due -"), { kind: "update", patch: { dueDate: null } });
   equal(parseTaskCommand("due tomorrow"), {
     kind: "update",
-    patch: { dueDate: "tomorrow" },
+    patch: { dueDate: parseDueDate("tomorrow") },
   });
   equal(parseTaskCommand("due 6/11/26 trailing"), {
     kind: "update",
@@ -426,15 +426,15 @@ Deno.test("invalid combined operations never return a partial patch", () => {
   ) invalid(text);
 });
 
-Deno.test("requests parses supported task fields without treating them as edits", () => {
+Deno.test("requests configures request-only restrictions on supported task fields", () => {
   equal(parseTaskCommand("requests link due"), {
-    kind: "field-request",
-    fields: ["links", "dueDate"],
+    kind: "update",
+    patch: { requestFields: ["links", "dueDate"] },
   });
   equal(parseTaskCommand("123 requests assign, description"), {
-    kind: "field-request",
+    kind: "update",
     number: 123,
-    fields: ["assignees", "description"],
+    patch: { requestFields: ["assignees", "description"] },
   });
   invalid("requests link unsupported");
 });
@@ -669,7 +669,7 @@ Deno.test("conflicting and unknown list tokens reject the complete query", () =>
       "ls soon date 6/11/26",
       "ls date 6/11/26 soon",
       "ls <@UJAMES> soon garbage",
-      "ls date tomorrow",
+
       "ls date 31/11/26",
       "ls date",
       "ls 0",

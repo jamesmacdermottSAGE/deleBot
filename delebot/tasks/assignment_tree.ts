@@ -18,6 +18,7 @@ export interface AssignmentTreeNode {
   returnedBy?: string;
 
   explicit?: boolean;
+  round?: number;
   note?: string;
 }
 
@@ -53,6 +54,9 @@ function node(
     children: [],
     status: "pending",
     generation: 0,
+    ...(parentId && tree.nodes[parentId].round !== undefined
+      ? { round: tree.nodes[parentId].round }
+      : {}),
     ...(parentId ? { parentId } : {}),
     ...(note?.trim() ? { note: note.trim() } : {}),
   };
@@ -120,7 +124,7 @@ export function assignmentInvitationKey(value: AssignmentTreeNode): string {
 }
 
 export function pendingAssignmentNodes(tree: TaskAssignmentTree): AssignmentTreeNode[] {
-  if (tree.deleted || tree.acceptedBy) return [];
+  if (tree.deleted) return [];
   return Object.values(tree.nodes).filter((value) =>
     value.kind === "user" && value.status === "pending"
   );
@@ -147,13 +151,20 @@ function live(tree: TaskAssignmentTree, value: AssignmentTreeNode): boolean {
 
 export function assignmentTreePrincipals(tree: TaskAssignmentTree): string[] {
   if (tree.deleted) return [];
-  if (tree.acceptedBy) return [tree.acceptedBy];
   const principals: string[] = [];
   for (const value of Object.values(tree.nodes)) {
-    if (value.kind === "team" && live(tree, value)) principals.push(value.principalId);
-    else if (value.kind === "user" && value.status === "pending") {
+    if (
+      value.kind === "team" && live(tree, value) && value.children.some((id) => {
+        const pending = (nodeId: string): boolean =>
+          tree.nodes[nodeId].status === "pending" ||
+          tree.nodes[nodeId].children.some(pending);
+        return pending(id);
+      })
+    ) principals.push(value.principalId);
+    else if (value.kind === "user" && ["pending", "accepted"].includes(value.status)) {
       if (
-        !value.parentId || tree.nodes[value.parentId].kind !== "team" || value.returned
+        !value.parentId || tree.nodes[value.parentId].kind !== "team" || value.returned ||
+        value.status === "accepted"
       ) principals.push(value.principalId);
     }
   }
@@ -207,19 +218,39 @@ export function appendTargetsToAssignmentTree(
 ): TreeAssignmentResult {
   validateAssignmentTree(input);
   if (
-    input.deleted || input.acceptedBy || input.nodes[input.rootId].status !== "delegated"
+    input.deleted || !["delegated", "accepted"].includes(input.nodes[input.rootId].status)
   ) throw new AssignmentTreeError("This assignment needs a fresh delegation round.");
   if (!assignees.length || assignees.length > 20) {
     throw new AssignmentTreeError("Choose up to 20 people or teams.");
   }
   const tree = structuredClone(input);
   let parent = tree.nodes[tree.rootId];
+  if (parent.status === "accepted") {
+    const owner = node(tree, parent.principalId, parent.id);
+    owner.status = "accepted";
+    owner.round = parent.round ?? 0;
+    parent.status = "delegated";
+    delete parent.explicit;
+    delete parent.returned;
+    delete parent.returnedBy;
+    tree.acceptedNodeId = owner.id;
+    parent.generation++;
+  }
+  const previousNodes = new Set(Object.keys(tree.nodes));
   if (assignerId && assignerId !== parent.principalId) {
     if (!userPattern.test(assignerId)) throw new AssignmentTreeError("Invalid assigner.");
     parent = node(tree, assignerId, parent.id);
     parent.status = "delegated";
   }
   const inviteNodeIds = addTargets(tree, parent.id, assignees, groups);
+  if (input.acceptedBy) {
+    const round = Math.max(
+      ...Object.values(input.nodes).map((entry) => entry.round ?? 0),
+    ) + 1;
+    for (const entry of Object.values(tree.nodes)) {
+      if (!previousNodes.has(entry.id)) entry.round = round;
+    }
+  }
   return {
     tree: validateAssignmentTree(tree),
     inviteNodeIds,
@@ -242,15 +273,20 @@ export function respondInAssignmentTree(
     decision.note !== undefined &&
     (typeof decision.note !== "string" || decision.note.length > 2000)
   ) throw new AssignmentTreeError("Keep the note to 2,000 characters or fewer.");
-  if (input.acceptedBy && input.acceptedBy !== decision.userId) {
+  if (
+    input.acceptedBy && input.acceptedBy !== decision.userId &&
+    !Object.values(input.nodes).some((entry) =>
+      entry.principalId === decision.userId &&
+      ["pending", "accepted"].includes(entry.status)
+    )
+  ) {
     throw new AssignmentTreeError(
       `This task has already been accepted by <@${input.acceptedBy}>.`,
     );
   }
   const candidates = Object.values(input.nodes).filter((value) =>
     value.kind === "user" && value.principalId === decision.userId &&
-    (value.status === "pending" ||
-      (value.status === "accepted" && input.acceptedNodeId === value.id))
+    ["pending", "accepted"].includes(value.status)
   );
   if (decision.nodeId) {
     const bound = candidates.find((value) => value.id === decision.nodeId);
@@ -271,11 +307,13 @@ export function respondInAssignmentTree(
   const invited = new Set<string>();
   if (decision.kind === "accept") {
     const accepted = tree.nodes[decision.nodeId ?? candidates[0].id];
-    if (tree.acceptedBy === decision.userId && accepted.status === "accepted") {
+    if (accepted.status === "accepted") {
       return { tree, inviteNodeIds: [], changed: false, deleted: false };
     }
     for (const value of Object.values(tree.nodes)) {
-      if (value.status === "pending") value.status = "cancelled";
+      if (value.status === "pending" && (value.round ?? 0) === (accepted.round ?? 0)) {
+        value.status = "cancelled";
+      }
     }
     accepted.status = "accepted";
     tree.acceptedBy = accepted.principalId;
@@ -313,6 +351,14 @@ export function respondInAssignmentTree(
       }
     }
   }
+  const owner = Object.values(tree.nodes).find((entry) => entry.status === "accepted");
+  if (owner) {
+    tree.acceptedBy = owner.principalId;
+    tree.acceptedNodeId = owner.id;
+  } else {
+    delete tree.acceptedBy;
+    delete tree.acceptedNodeId;
+  }
   return {
     tree,
     inviteNodeIds: [...invited],
@@ -340,7 +386,10 @@ export function validateAssignmentTree(value: unknown): TaskAssignmentTree {
       typeof entry.principalId !== "string" ||
       !(entry.kind === "user" ? userPattern : groupPattern).test(entry.principalId) ||
       !statuses.includes(entry.status) || !Number.isSafeInteger(entry.generation) ||
-      entry.generation < 0 || !Array.isArray(entry.children) ||
+      entry.generation < 0 ||
+      (entry.round !== undefined &&
+        (!Number.isSafeInteger(entry.round) || entry.round < 0)) ||
+      !Array.isArray(entry.children) ||
       new Set(entry.children).size !== entry.children.length ||
       !entry.children.every((child) =>
         typeof child === "string" && Object.hasOwn(tree.nodes, child)
@@ -396,10 +445,15 @@ export function validateAssignmentTree(value: unknown): TaskAssignmentTree {
   }
   if (tree.acceptedBy !== undefined) {
     if (
-      !userPattern.test(tree.acceptedBy) || accepted.length !== 1 ||
-      accepted[0].principalId !== tree.acceptedBy ||
-      accepted[0].id !== tree.acceptedNodeId || Object.values(tree.nodes).some((entry) =>
-        entry.status === "pending"
+      !userPattern.test(tree.acceptedBy) || !accepted.some((entry) =>
+        entry.principalId === tree.acceptedBy && entry.id === tree.acceptedNodeId
+      ) ||
+      new Set(accepted.map((entry) =>
+          entry.round ?? 0
+        )).size !== accepted.length ||
+      Object.values(tree.nodes).some((entry) =>
+        entry.status === "pending" &&
+        accepted.some((owner) => (owner.round ?? 0) === (entry.round ?? 0))
       ) || tree.deleted
     ) throw new AssignmentTreeError("Invalid accepted assignment owner.");
   } else if (accepted.length || tree.acceptedNodeId !== undefined) {

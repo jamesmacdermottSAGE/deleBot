@@ -15,6 +15,7 @@ export function describeTaskChanges(before: Task, after: Task): string {
     ["editPerms", "Access"],
     ["completed", "Completion"],
     ["blockedFields", "Blocked fields"],
+    ["requestFields", "Request-only fields"],
   ];
   const changes: string[] = [];
   for (const [field, label] of fields) {

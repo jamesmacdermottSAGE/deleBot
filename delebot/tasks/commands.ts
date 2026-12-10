@@ -32,26 +32,28 @@ export interface TaskPatch {
   matchPerms?: boolean;
   block?: TaskField[];
   unblock?: TaskField[];
+  requestFields?: TaskField[];
+  unrequestFields?: TaskField[];
 }
 
 export const TASK_CREATE_USAGE = [
   "Use print in a task's thread to reprint its latest details, or 123 print elsewhere. Thread edits use short confirmations and update existing cards automatically.",
   "💬 *Create:* `task Name` in your DM with DeleBot; no bot mention needed. In a channel, start with @DeleBot. A name is required; other fields are optional and tasks start unassigned. Example: `task Review PRs assign @person @team p 1 due 6/11/26`.",
-  "*Fields:* `assign @person @team`, `desc text`, `p 1` (highest) through `p 5`, `due 6/11/26` (day/month/year) or custom text such as `due tomorrow`, `link https://…`, `jira https://…`, `github https://…`, and `access @person @team` or `access all`.",
+  "*Fields:* `assign @person @team`, `desc text`, `p 1` (highest) through `p 5`, `due 6/11/26` (day/month/year) relative phrases such as `due tomorrow` / `due 3 days`, or custom text, `link https://…`, `jira https://…`, `github https://…`, and `access @person @team` or `access all`.",
   "*Assignments:* `assign @person @team` adds assignees, `assign me` (or `assign -`) assigns yourself and accepts automatically; assigning your own team stays pending, and `assign all` replaces specific assignees with everyone. Select people from Slack's @ menu; type `teams` to find team handles you can type directly. Assigning a team sends each current member who can view the task an invitation DM; overlapping recipients receive one invitation per assignment event. Assigning all does not send invitations to everyone.",
-  "*Respond and delegate:* reply with `accept`, `reject`, `delegate @person @team`, or use the Accept / Reject / Delegate buttons. A number also works, e.g. `123 accept`. Assignment status: ⏳ pending, ✅ accepted, ❌ rejected, ↪️ delegated. Delegation changes only your branch; siblings stay pending. A squad snapshots its members when invited and returns only after every member's branch rejects. Returns unwind one delegator at a time; the creator receives a distinct return message with Accept / Delete / Delegate choices. One acceptance selects the single owner and closes all competing invitations with an accepted-by message. Other people cannot claim an owned task. Access holders can reassign it; only the owner can delegate its branch further.",
+  "*Respond and delegate:* reply with `accept`, `reject`, `delegate @person @team`, or use the Accept / Reject / Delegate buttons. A number also works, e.g. `123 accept`. Assignment status: ⏳ pending, ✅ accepted, ❌ rejected, ↪️ delegated. Delegation changes only your branch; siblings stay pending. A squad snapshots its members when invited and returns only after every member's branch rejects. Returns unwind one delegator at a time; the creator receives a distinct return message with Accept / Delete / Delegate choices. One acceptance selects an owner within that invitation round and closes its competing invitations. Adding recipients later retains accepted owners. Other people cannot claim an owned task. Access holders can reassign it; only the owner can delegate its branch further.",
   "Links, Jira links and GitHub links are separate fields. Repeat a field to add links. `edit jira https://…` replaces that field; `delete jira github` clears those fields.",
   '*Replace:* `edit name "New name"`, `edit assign @person`, `edit due 10/11/26 p 2 desc "New text"`, `edit access @team`, or `edit completed no` to reopen.',
   "*Clear:* `delete due p desc` clears only those fields. `delete` alone deletes the task. A task must keep its name.",
   "*Delegate dialog:* select people and teams from the pickers; at least one recipient is required (up to 20). The optional note is sent with their invitations and omitted when blank.",
-  "*Space:* `space` prints a large visual separator in your DM.",
-  "*Block and request fields:* `block p due desc` restricts those fields to Access holders; `unblock p` removes a restriction. Use `requests link due` to ask everyone in Access to change blocked fields. Access holders receive a DM and can unblock or change the fields.",
+  "*Space:* `space` (or `clear`) prints a large visual separator in your DM.",
+  "*Block and request fields:* `block p due desc` restricts those fields to Access holders; `unblock p` removes a restriction. `requests link due` sets fields to request-only. Edits from users without Access send a proposal for Access holders to approve or reject. `remove requests link` removes that restriction. Blocked fields stay visible.",
   "*Complete:* `complete` completes a task. `incomplete` (or `reopen`) requests reopening it when you lack Access. Reply in the task's thread or specify its number, e.g. `123 complete`. Bare complete also works after selecting a single task; if several tasks were shown, use a thread or number. Numbers are automatic and non-consecutive.",
   "*Access:* `access me` adds yourself; `edit access me` replaces Access with yourself. `access @person @team` adds people allowed to complete or delete the task; `edit access @person` replaces that policy. Access starts with the creator only. Use `access all` for everyone. The creator, accepted assignee, accepted collaborators, and anyone with Access can edit task details. Access changes additionally require being the creator or a current Access holder. A viewer without Access using complete, incomplete, or delete sends a request to access holders; they approve/decline using its buttons, or `approve complete`, `approve incomplete`, `approve delete`, or the matching `deny` command in the task thread. Add an optional explanation, e.g. `deny reopen More testing is needed`. `viewPerms` separately controls visibility; assignments never grant private viewing permission.",
   "*Collaborate:* the accepted owner can use `collab @person` to send a separate collaboration invitation. Recipients use its buttons or `collab accept` / `collab reject` in the task thread. `ls collab` lists accepted collaborations; collaborators are not assignees.",
   "*List:* `ls me` includes your direct and current team assignments; `ls @person` shows direct assignments and `ls @team` shows team assignments. Each task arrives as a separate DM message. Reply to its thread to update it. Run `ls ?` for all filters or `?` for a brief introduction.",
   "Quote names and descriptions containing field words. In a new task use fields directly instead of edit. New assignees who can access the task receive an invitation DM. Temporary development reset: `delete all` clears every saved task and assignment record.",
-  "*Flow notation:* `*` blocks a field, `**` requests a change to a field, and `||` separates task trees that remain related.",
+  "*Flow notation:* `*` blocks a field, `**` marks a request-only field, and `||` separates task trees that remain related.",
 ].join("\n\n");
 
 export const TASK_LIST_USAGE = [
@@ -127,7 +129,31 @@ function parseTeams(value: string): string[] | undefined {
   return [...new Set(groups.map((group) => group[1]))];
 }
 
-export function parseDueDate(value: string): string | undefined {
+export function parseDueDate(value: string, now = new Date()): string | undefined {
+  const relative = /^(today|tomorrow|(?:in )?([0-9]+) days?)$/i.exec(value.trim());
+  const weekday = /^(next )?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i
+    .exec(value.trim());
+  if (relative || weekday) {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/London",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(now);
+    const part = (type: string) => parts.find((item) => item.type === type)!.value;
+    const date = new Date(`${part("year")}-${part("month")}-${part("day")}T00:00:00Z`);
+    const days = weekday
+      ? ((["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+            .indexOf(weekday[2].toLowerCase()) - date.getUTCDay() + 7) % 7 || 7)
+      : relative![2] !== undefined
+      ? Number(relative![2])
+      : /^tomorrow$/i.test(relative![1])
+      ? 1
+      : 0;
+    if (!Number.isSafeInteger(days) || days > 365000) return undefined;
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+  }
   const match = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(value);
   if (!match) return undefined;
   const day = Number(match[1]);
@@ -745,7 +771,7 @@ export function parseTaskCommand(text: string): TaskCommand {
     .replace(/^#(\d+)(?=\s|$)/, "$1")
     .replace(/^\((\d+)\)(?=\s|$)/, "$1");
   if (command === "?") return { kind: "help", topic: "general" };
-  if (/^space$/i.test(command)) return { kind: "space" };
+  if (/^(space|clear)$/i.test(command)) return { kind: "space" };
   if (/^ls\s+collab$/i.test(command)) {
     return { kind: "list", query: { kind: "collaborator" } };
   }
@@ -803,7 +829,9 @@ export function parseTaskCommand(text: string): TaskCommand {
     };
   }
   if (/^delete\s+all$/i.test(command)) return { kind: "reset" };
-  const fieldRequest = /^(?:(\d+)\s+)?requests\s+([\s\S]+)$/i.exec(command);
+  const fieldRequest = /^(?:(\d+)\s+)?(requests|remove requests)\s+([\s\S]+)$/i.exec(
+    command,
+  );
   if (fieldRequest) {
     const number = fieldRequest[1] ? numberValue(fieldRequest[1]) : undefined;
     if (fieldRequest[1] && !number) return invalid("Use a valid task number.");
@@ -831,15 +859,21 @@ export function parseTaskCommand(text: string): TaskCommand {
       access: "editPerms",
       editperms: "editPerms",
     };
-    const words = fieldRequest[2].trim().split(/[\s,]+/);
+    const words = fieldRequest[3].trim().split(/[\s,]+/);
     const fields = words.map((word) => aliases[word.toLowerCase()]);
     if (!words.length || fields.some((field) => !field)) {
       return invalid("Choose fields to request, e.g. requests link due.");
     }
     return {
-      kind: "field-request",
+      kind: "update",
       ...(number ? { number } : {}),
-      fields: [...new Set(fields as TaskField[])],
+      patch: {
+        [
+          fieldRequest[2].toLowerCase() === "requests"
+            ? "requestFields"
+            : "unrequestFields"
+        ]: [...new Set(fields as TaskField[])],
+      },
     };
   }
   const blocking = /^(?:(\d+)\s+)?(block|unblock)(?:\s+([\s\S]+))?$/i.exec(command);
@@ -886,7 +920,10 @@ export function parseTaskCommand(text: string): TaskCommand {
   if (!tokens.length) return { kind: "unknown" };
   if (!tokens[0].quoted && /^task$/i.test(tokens[0].value)) {
     let end = 1;
-    while (end < tokens.length && !operationAt(tokens, end)) end++;
+    while (
+      end < tokens.length &&
+      (/^[A-Z]/.test(tokens[end].value) || !operationAt(tokens, end))
+    ) end++;
     const name = textOf(tokens.slice(1, end));
     if (tokens.slice(1, end).some((token) => !token.quoted && token.value === ".")) {
       return invalid(

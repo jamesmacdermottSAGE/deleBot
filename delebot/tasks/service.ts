@@ -161,6 +161,12 @@ async function createTaskUnlocked(
     }
     return { task: existing, created: false };
   }
+  const duplicate = (await repository.list(access)).find((task) =>
+    !task.deleted && canAccessTask(task, access) &&
+    task.name.trim().toLocaleLowerCase("en-GB") ===
+      draft.name.trim().toLocaleLowerCase("en-GB")
+  );
+  if (duplicate) return { task: duplicate, created: false };
   draft = resolveSelfPermissions(draft, context.userId);
   const input: TaskInput = {
     name: draft.name.trim(),
@@ -220,7 +226,7 @@ export async function createTask(
   access: TaskAccess,
 ): ReturnType<typeof createTaskUnlocked> {
   return await withKeyLock(
-    mutationKey(context),
+    "task-names",
     () => createTaskUnlocked(draft, context, repository, access),
   );
 }
@@ -251,12 +257,13 @@ export async function resolveTaskForUpdate(
   }
   return visible[0];
 }
-async function updateTaskUnlocked(
+export async function updateTaskUnlocked(
   task: Task,
   patch: TaskPatch,
   context: TaskContext,
   repository: TaskRepository,
   access: TaskAccess,
+  persist = true,
 ): Promise<{ task: Task; updated: boolean }> {
   patch = {
     ...resolveSelfPermissions(patch, context.userId),
@@ -274,7 +281,7 @@ async function updateTaskUnlocked(
     patch.set?.assignees !== undefined || patch.clear?.includes("assignees");
   if (
     changesOwnership && task.assignmentTree?.acceptedBy &&
-    task.assignmentTree.acceptedBy !== access.userId && !canManageTask(task, access)
+    !task.assignees.includes(access.userId) && !canManageTask(task, access)
   ) {
     throw new TaskAccessError(
       "You need Access or accepted ownership to change this task's assignees.",
@@ -282,7 +289,8 @@ async function updateTaskUnlocked(
   }
   const creator = task.createdBy === access.userId;
   const manager = canManageTask(task, access);
-  const changesBlocks = patch.block !== undefined || patch.unblock !== undefined;
+  const changesBlocks = patch.block !== undefined || patch.unblock !== undefined ||
+    patch.requestFields !== undefined || patch.unrequestFields !== undefined;
   const editedFields = new Set([
     ...Object.keys(patch),
     ...Object.keys(patch.set ?? {}),
@@ -290,7 +298,10 @@ async function updateTaskUnlocked(
     ...(patch.matchPerms ? ["editPerms"] : []),
   ]);
   if (
-    (changesBlocks || task.blockedFields?.some((field) => editedFields.has(field))) &&
+    (changesBlocks ||
+      [...task.blockedFields ?? [], ...task.requestFields ?? []].some((field) =>
+        editedFields.has(field)
+      )) &&
     !manager
   ) {
     throw new TaskAccessError(
@@ -298,13 +309,19 @@ async function updateTaskUnlocked(
     );
   }
   if (
-    [...patch.block ?? [], ...patch.unblock ?? []].some((field) =>
-      !TASK_FIELDS.includes(field)
-    )
+    [
+      ...patch.block ?? [],
+      ...patch.unblock ?? [],
+      ...patch.requestFields ?? [],
+      ...patch.unrequestFields ?? [],
+    ].some((field) => !TASK_FIELDS.includes(field))
   ) {
     throw new TaskCommandError("Choose supported task fields to block.");
   }
-  const acceptedOwner = task.assignmentTree?.acceptedBy === access.userId ||
+  const acceptedOwner =
+    Object.values(task.assignmentTree?.nodes ?? {}).some((node) =>
+      node.principalId === access.userId && node.status === "accepted"
+    ) ||
     (!task.assignmentTree && task.assignees.includes(access.userId) &&
       task.assignmentResponses?.[access.userId]?.status === "accepted");
   const collaborator =
@@ -369,10 +386,7 @@ async function updateTaskUnlocked(
       : task.teams.includes("all")
       ? ["all"]
       : [...new Set([...task.assignees, ...task.teams])];
-    const retained =
-      task.assignmentTree?.acceptedBy && !added.includes(task.assignmentTree.acceptedBy)
-        ? previous.filter((id) => id !== task.assignmentTree!.acceptedBy)
-        : previous;
+    const retained = previous;
     assignees = added.includes("all")
       ? ["all"]
       : [...new Set([...(retained.includes("all") ? [] : retained), ...added])];
@@ -403,12 +417,19 @@ async function updateTaskUnlocked(
     appliedEvents: [...task.appliedEvents ?? [], key],
     ...(changesBlocks
       ? {
+        requestFields: [
+          ...new Set([...task.requestFields ?? [], ...patch.requestFields ?? []]),
+        ].filter((field) =>
+          !patch.unrequestFields?.includes(field) && !patch.block?.includes(field)
+        ),
         blockedFields: [
           ...new Set([
             ...task.blockedFields ?? [],
             ...patch.block ?? [],
           ]),
-        ].filter((field) => !patch.unblock?.includes(field)),
+        ].filter((field) =>
+          !patch.unblock?.includes(field) && !patch.requestFields?.includes(field)
+        ),
       }
       : {}),
   };
@@ -435,6 +456,15 @@ async function updateTaskUnlocked(
     next.teams = next.assignees.filter((id) => /^S/.test(id) || id === "all");
   }
   validate(next);
+  if (replacements.name !== undefined) {
+    const duplicate = (await repository.list(access)).find((candidate) =>
+      candidate.id !== task.id && !candidate.deleted &&
+      canAccessTask(candidate, access) &&
+      candidate.name.trim().toLocaleLowerCase("en-GB") ===
+        next.name.toLocaleLowerCase("en-GB")
+    );
+    if (duplicate) throw new TaskNameConflictError(duplicate);
+  }
   const before = new Set([...task.assignees, ...task.teams]);
   const newlyAssigned = !assignmentChanged
     ? []
@@ -459,8 +489,9 @@ async function updateTaskUnlocked(
     try {
       finalTask = patch.assignees !== undefined && replacements.assignees === undefined &&
           !clears.has("assignees") && task.assignmentTree &&
-          !task.assignmentTree.acceptedBy &&
-          task.assignmentTree.nodes[task.assignmentTree.rootId].status === "delegated" &&
+          ["delegated", "accepted"].includes(
+            task.assignmentTree.nodes[task.assignmentTree.rootId].status,
+          ) &&
           !next.assignees.includes("all")
         ? addAssignmentTreeTargets(next, newlyAssigned, context)
         : resetAssignmentTree(next, context);
@@ -477,7 +508,7 @@ async function updateTaskUnlocked(
           replacements.assignees.includes(context.userId));
     finalTask = autoAcceptSelfAssignment(finalTask, context, direct);
   }
-  await repository.save(finalTask);
+  if (persist) await repository.save(finalTask);
   return { task: finalTask, updated: true };
 }
 
@@ -673,11 +704,15 @@ export async function updateTask(
   repository: TaskRepository,
   access: TaskAccess,
 ): Promise<{ task: Task; updated: boolean }> {
-  return await freshTaskMutation(
-    task,
-    repository,
-    (current) => updateTaskUnlocked(current, patch, context, repository, access),
-  );
+  const mutate = () =>
+    freshTaskMutation(
+      task,
+      repository,
+      (current) => updateTaskUnlocked(current, patch, context, repository, access),
+    );
+  return patch.set?.name !== undefined
+    ? await withKeyLock("task-names", mutate)
+    : await mutate();
 }
 
 export async function deleteTask(
@@ -779,4 +814,10 @@ export async function listTasks(
     a.createdAt.localeCompare(b.createdAt) || a.messageTs.localeCompare(b.messageTs) ||
     a.channelId.localeCompare(b.channelId)
   );
+}
+
+export class TaskNameConflictError extends TaskCommandError {
+  constructor(readonly task: Task) {
+    super("A task with this name already exists.");
+  }
 }

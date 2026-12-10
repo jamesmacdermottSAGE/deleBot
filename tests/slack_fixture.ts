@@ -42,6 +42,10 @@ export function slackFixture(roundTrip = false) {
     functions: { completeSuccess: () => Promise.resolve({ ok: true }) },
     apps: {
       datastore: {
+        delete: ({ datastore, id }: { datastore: string; id: string }) => {
+          table(datastore).delete(id);
+          return Promise.resolve({ ok: true });
+        },
         get: ({ datastore, id }: { datastore: string; id: string }) =>
           Promise.resolve({ ok: true, item: table(datastore).get(id) ?? {} }),
         put: (
@@ -57,15 +61,19 @@ export function slackFixture(roundTrip = false) {
           return Promise.resolve({ ok: true });
         },
         query: (
-          { datastore, expression_values }: {
+          { datastore, expression_values = {} }: {
             datastore: string;
-            expression_values: Record<string, string | number>;
+            expression_values?: Record<string, string | number>;
           },
         ) =>
           Promise.resolve({
             ok: true,
             items: [...table(datastore).values()].filter((item) =>
-              datastore === "tasks"
+              !Object.keys(expression_values).length
+                ? true
+                : expression_values[":channel"] !== undefined
+                ? item.channel_id === expression_values[":channel"]
+                : datastore === "tasks"
                 ? true
                 : datastore === "task_conversations"
                 ? (item.task_ids as string[] | undefined)?.includes(
@@ -82,7 +90,7 @@ export function slackFixture(roundTrip = false) {
         args: Parameters<MessageClient["chat"]["postMessage"]>[0] & {
           blocks?: MessageBlocks;
         },
-      ) => {
+      ): Promise<{ ok: boolean; error?: string; ts?: string }> => {
         if (refuseDm && args.channel === "DOLD") {
           return Promise.resolve({
             ok: false,
@@ -92,7 +100,7 @@ export function slackFixture(roundTrip = false) {
         if (args.thread_ts && removed.has(`${args.channel}:${args.thread_ts}`)) {
           return Promise.resolve({ ok: false, error: "thread_not_found" });
         }
-        const post = { ...args, ts: `100.${++clock}` };
+        const post = { ...args, ts: `100.${String(++clock).padStart(6, "0")}` };
         posts.push(post);
         return Promise.resolve({ ok: true, ts: post.ts });
       },
@@ -130,6 +138,7 @@ export function slackFixture(roundTrip = false) {
     taskId: string,
   ) => {
     await contexts.save(channel, ts, user, [taskId], "invitation");
+    await displays.track(taskId, channel, ts, user, 0, ts, "invitation");
   };
   const displays = new SlackTaskDisplays(
     client,
@@ -225,6 +234,7 @@ export function slackFixture(roundTrip = false) {
     task,
     posts,
     updates,
+    removed,
     assignment,
     participation,
     contexts,

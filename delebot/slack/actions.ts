@@ -12,6 +12,7 @@ import { recipientMentions } from "./delegation_input.ts";
 import { type TaskDisplays, taskDisplays } from "./task_displays.ts";
 import type {
   ActionContext,
+  ViewClosedContext,
   ViewSubmissionContext,
 } from "deno-slack-sdk/functions/interactivity/types.ts";
 import { canDelegateTask, canManageTask, canViewTask } from "../tasks/access.ts";
@@ -33,7 +34,9 @@ import {
   ASSIGNMENT_DELEGATE,
   ASSIGNMENT_REJECT,
   ASSIGNMENT_RETURN_DELETE,
+  assignmentBlocks,
   type AssignmentInvitation,
+  assignmentNotificationText,
   escapeNotificationText,
   type MessageBlocks,
   type NotificationBatch,
@@ -94,6 +97,7 @@ export interface AssignmentAction {
   executionId: string;
   interactivityPointer?: string;
   actionTs?: string;
+  messageVersion?: string;
 }
 export interface AssignmentSubmission {
   privateMetadata: string;
@@ -209,6 +213,10 @@ async function finishExecution(
       )
     ) return;
   }
+  bound.batch.completedExecutions = [
+    ...new Set([...bound.batch.completedExecutions ?? [], executionId]),
+  ];
+  await dependencies.store.save(bound.batch);
   const result = await dependencies.client.functions.completeSuccess({
     function_execution_id: executionId,
     outputs: { ignored: false },
@@ -219,14 +227,14 @@ async function finishExecution(
       result.error ?? "",
     )
   ) {
+    bound.batch.completedExecutions = bound.batch.completedExecutions.filter((id) =>
+      id !== executionId
+    );
+    await dependencies.store.save(bound.batch);
     throw new Error(
       `Cannot complete assignment interaction: ${result.error ?? "unknown_error"}`,
     );
   }
-  bound.batch.completedExecutions = [
-    ...new Set([...bound.batch.completedExecutions ?? [], executionId]),
-  ];
-  await dependencies.store.save(bound.batch);
 }
 
 async function renderDecision(
@@ -280,7 +288,6 @@ async function renderDecision(
       !updated.ok &&
       !["message_not_found", "message_not_modified"].includes(updated.error ?? "")
     ) throw new Error("Cannot update deleted assignment message.");
-    if (finish) await finishExecution(bound, dependencies);
     if (refreshDisplays && dependencies.displays) {
       try {
         await dependencies.displays.refresh(bound.task, notice);
@@ -293,10 +300,10 @@ async function renderDecision(
         );
       }
     }
+    if (finish) await finishExecution(bound, dependencies);
     return;
   }
   if (invitation.closedBy) {
-    if (finish) await finishExecution(bound, dependencies);
     if (refreshDisplays && dependencies.displays) {
       try {
         await dependencies.displays.refresh(bound.task, notice);
@@ -309,6 +316,7 @@ async function renderDecision(
         );
       }
     }
+    if (finish) await finishExecution(bound, dependencies);
     return;
   }
   if (
@@ -364,7 +372,6 @@ async function renderDecision(
       await dependencies.store.save(bound.batch);
     }
   }
-  if (finish) await finishExecution(bound, dependencies);
   if (refreshDisplays && dependencies.displays) {
     try {
       await dependencies.displays.refresh(bound.task, notice);
@@ -377,6 +384,7 @@ async function renderDecision(
       );
     }
   }
+  if (finish) await finishExecution(bound, dependencies);
 }
 
 async function currentAccess(
@@ -631,6 +639,11 @@ async function handleAssignmentActionUnlocked(
         action.actionId,
       )
     ) return { ok: false, error: "Unknown assignment response." };
+    if (
+      action.messageVersion &&
+      action.messageVersion !==
+        `assignment:${bound.invitation.id}:${bound.invitation.modalNonce ?? "initial"}`
+    ) return { ok: true, interactive: bound.invitation.status === "pending" };
     if (action.actionId === ASSIGNMENT_RETURN_DELETE) {
       const tree = bound.task.assignmentTree;
       const root = tree?.nodes[tree.rootId];
@@ -694,6 +707,10 @@ async function handleAssignmentActionUnlocked(
       return await deliverDecision(bound, dependencies);
     }
     if (action.actionId !== ASSIGNMENT_DELEGATE) {
+      if (
+        bound.invitation.modalId && bound.invitation.status === "pending" &&
+        !bound.invitation.decision
+      ) return { ok: true, interactive: true };
       return await applyDecision(
         bound,
         action.actionId === ASSIGNMENT_ACCEPT ? "accept" : "reject",
@@ -733,6 +750,7 @@ async function handleAssignmentActionUnlocked(
       interactivity_pointer: action.interactivityPointer,
       view: {
         type: "modal",
+        notify_on_close: true,
         callback_id: ASSIGNMENT_DELEGATE_VIEW,
         private_metadata: JSON.stringify({
           ...ref,
@@ -1001,7 +1019,8 @@ export function productionDependencies(client: SlackAPIClient): AssignmentDepend
     rememberTask: async (channel, ts, user, id) => {
       const store = new SlackDmContexts(client);
       await store.save(channel, ts, user, [id], "invitation");
-      await store.save(channel, ts, "*", [id], "context");
+      await taskDisplays(client).track(id, channel, ts, user, 0, ts, "invitation");
+      if (!channel.startsWith("D")) await store.save(channel, ts, "*", [id], "context");
       await store.save(channel, "latest", user, [id]);
     },
     client,
@@ -1027,6 +1046,10 @@ export async function assignmentBlockActionHandler(
     executionId: body.function_data.execution_id,
     interactivityPointer: body.interactivity.interactivity_pointer,
     actionTs: typeof raw.action_ts === "string" ? raw.action_ts : undefined,
+    messageVersion:
+      ((body.message as { blocks?: MessageBlocks } | undefined)?.blocks?.find((block) =>
+        block.type === "actions"
+      ) as { block_id?: string } | undefined)?.block_id,
   };
   const dependencies = productionDependencies(client);
   let result: AssignmentActionResult;
@@ -1043,18 +1066,28 @@ export async function assignmentBlockActionHandler(
     try {
       const ref = reference(submitted.value);
       if (ref?.recipientId !== submitted.userId) throw new Error("Invalid recipient.");
+      if (!submitted.messageVersion?.startsWith("assignment:")) {
+        submitted.messageVersion = `assignment:${ref.invitationId}:initial`;
+      }
       await queueMessageAction(
         client,
         submitted.channelId,
         submitted.messageTs,
         body.message as { text?: string; blocks?: MessageBlocks } | undefined,
-        async () =>
-          dispatch(
-            await delegationEndpoint(client),
-            { kind: "assignment_action", action: submitted },
-            submitted.channelId,
-            submitted.userId,
-          ),
+        async () => {
+          if (submitted.actionId === ASSIGNMENT_DELEGATE) {
+            const opened = await handleAssignmentAction(submitted, dependencies);
+            if (!opened.ok) throw new Error(opened.error ?? "Cannot open Delegate.");
+          } else {
+            await dispatch(
+              await delegationEndpoint(client),
+              { kind: "assignment_action", action: submitted },
+              submitted.channelId,
+              submitted.userId,
+            );
+          }
+        },
+        submitted.messageVersion,
       );
       return;
     } catch {
@@ -1103,7 +1136,14 @@ export async function assignmentViewSubmissionHandler(
       const metadata = JSON.parse(submission.privateMetadata);
       const send = () => dispatch(url, payload, channel, user);
       if (client && typeof metadata.messageTs === "string") {
-        await queueMessageAction(client, channel, metadata.messageTs, undefined, send);
+        await queueMessageAction(
+          client,
+          channel,
+          metadata.messageTs,
+          undefined,
+          send,
+          `submit:${metadata.nonce}`,
+        );
       } else await send();
     },
   );
@@ -1257,4 +1297,38 @@ export async function runQueuedAssignmentAction(
     }
   }
   return result;
+}
+
+export async function assignmentViewClosedHandler(
+  { body, view, client }: ViewClosedContext<Record<string, unknown>>,
+): Promise<void> {
+  const dependencies = productionDependencies(client);
+  const ref = reference(view.private_metadata ?? "");
+  if (!ref) return;
+  await withKeyLock(
+    `response:${ref.batchId.split(":").slice(0, 2).join(":")}`,
+    async () => {
+      const bound = await boundInvitation(
+        ref,
+        body.user.id,
+        body.function_data.execution_id,
+        dependencies,
+      );
+      if (
+        !bound || bound.invitation.modalId !== view.id ||
+        bound.invitation.status !== "pending" || bound.invitation.decision ||
+        !await currentAccess(bound, dependencies)
+      ) return;
+      delete bound.invitation.modalId;
+      bound.invitation.modalNonce = crypto.randomUUID();
+      await dependencies.store.save(bound.batch);
+      const text = assignmentNotificationText(bound.task, body.user.id, bound.invitation);
+      await client.chat.update({
+        channel: bound.invitation.channelId!,
+        ts: bound.invitation.messageTs!,
+        text,
+        blocks: assignmentBlocks(text, bound.batch, bound.invitation),
+      });
+    },
+  );
 }

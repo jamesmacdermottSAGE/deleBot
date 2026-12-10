@@ -10,6 +10,7 @@ import {
   type ParticipationDelivery,
   respondToCollaboration,
   respondToTaskAction,
+  respondToTaskFields,
   taskActionApprovers,
   type TaskActionRequest,
   taskCanCollaborate,
@@ -17,7 +18,7 @@ import {
   type TaskParticipation,
 } from "../tasks/participation.ts";
 import type { TaskRepository } from "../tasks/repository.ts";
-import { TaskAccessError, TaskCommandError } from "../tasks/service.ts";
+import { TaskAccessError, TaskCommandError, type TaskContext } from "../tasks/service.ts";
 import type { TaskDisplays } from "./task_displays.ts";
 import {
   escapeNotificationText as escape,
@@ -69,6 +70,7 @@ export interface ParticipationAction {
   note?: string;
 }
 export interface ParticipationDependencies {
+  deliveryExecutionId?: string;
   client: ParticipationClient;
   repository: TaskRepository;
   loadAccess: NonNullable<NotificationContext["loadAccess"]>;
@@ -97,7 +99,10 @@ function blocks(
   delivery: ParticipationDelivery,
   text: string,
 ): MessageBlocks {
-  if (delivery.kind === "field") return messageSections(text);
+  if (
+    delivery.kind === "field" &&
+    !task.participation?.fieldRequests?.[delivery.reference]?.patch
+  ) return messageSections(text);
   const value = JSON.stringify({
     taskId: task.id,
     eventKey,
@@ -105,6 +110,7 @@ function blocks(
     bindingId: binding.id,
   });
   return [
+    { type: "divider" },
     ...messageSections(text),
     {
       type: "actions",
@@ -132,14 +138,14 @@ function blocks(
           },
           value,
         },
-        {
-          type: "button",
+        ...delivery.kind === "field" ? [] : [{
+          type: "button" as const,
           action_id: delivery.kind === "collaboration"
             ? COLLAB_REJECT_REASON
             : REQUEST_REJECT_REASON,
-          text: { type: "plain_text", text: "Reject with reason…" },
+          text: { type: "plain_text" as const, text: "Reject with reason…" },
           value,
-        },
+        }],
       ],
     },
   ];
@@ -209,7 +215,7 @@ export function collaborationStatusText(
   return `${taskTitle(task)}\n\nCollaboration requested.\n${statuses.join("\n")}`;
 }
 
-function fieldRequestStatusText(
+export function fieldRequestStatusText(
   task: Task,
   request: TaskFieldRequest,
 ): string {
@@ -232,7 +238,7 @@ function fieldRequestStatusText(
     ? `requests changes to ${fields}`
     : request.status === "approved"
     ? `field change request for ${fields} was fulfilled`
-    : `field change request for ${fields} was cancelled`;
+    : `field change request for ${fields} was ${request.status}`;
   return `${taskTitle(task)}\n\n${status}.`;
 }
 
@@ -263,7 +269,22 @@ function textFor(
         editPerms: "Access",
       })[field]
     ).join(", ");
-    return `<@${request.requestedBy}> requests changes to blocked fields: ${fields}.`;
+    return `<@${request.requestedBy}> requests changes to fields: ${fields}.` +
+      (request.patch
+        ? `\n\n*Proposed changes:*\n${
+          Object.entries({ ...request.patch, ...request.patch.set }).filter(([key]) =>
+            !["set", "clear"].includes(key)
+          ).map(([key, value]) =>
+            `${escape(key)}: ${
+              escape(Array.isArray(value) ? value.join(", ") : String(value))
+            }`
+          ).join("\n")
+        }${
+          request.patch.clear?.length
+            ? `\nClear: ${request.patch.clear.map(escape).join(", ")}`
+            : ""
+        }`
+        : "");
   }
   const request = task.participation!.requests[delivery.reference];
   return `<@${request.requestedBy}> requests ${
@@ -316,14 +337,38 @@ export async function notifyParticipation(
         request.status = "cancelled";
         closedRequests = true;
       } else if (
-        request.fields.every((field) => !current.blockedFields?.includes(field))
+        request.fields.every((field) =>
+          !current.blockedFields?.includes(field) &&
+          !current.requestFields?.includes(field)
+        )
       ) {
-        request.status = "approved";
+        request.status = request.patch ? "cancelled" : "approved";
         closedRequests = true;
       }
     }
     if (closedRequests) await repository.save(current);
     const failed = new Set<string>();
+    for (const request of Object.values(current.participation.fieldRequests ?? {})) {
+      for (const message of request.confirmations ?? []) {
+        try {
+          const access = await accessFor(current, message.userId, workspaceId, context);
+          const updated = await client.chat.update({
+            channel: message.channelId,
+            ts: message.messageTs,
+            text: canAccessTask({ ...current, deleted: false }, access)
+              ? fieldRequestStatusText(current, request)
+              : "This task is no longer available.",
+            blocks: [],
+          });
+          if (
+            !updated.ok &&
+            !["message_not_found", "message_not_modified"].includes(updated.error ?? "")
+          ) failed.add(message.userId);
+        } catch {
+          failed.add(message.userId);
+        }
+      }
+    }
     for (const request of Object.values(current.participation.requests)) {
       for (const message of request.confirmations ?? []) {
         try {
@@ -341,14 +386,6 @@ export async function notifyParticipation(
             !updated.ok &&
             !["message_not_found", "message_not_modified"].includes(updated.error ?? "")
           ) failed.add(message.userId);
-          if (visible && context.rememberTask) {
-            await context.rememberTask(
-              message.channelId,
-              message.messageTs,
-              message.userId,
-              current.id,
-            );
-          }
         } catch {
           failed.add(message.userId);
         }
@@ -496,13 +533,12 @@ export async function notifyParticipation(
           binding.renderedText = text;
           try {
             if (visible && context.rememberTask && !binding.contextSaved) {
-              await context.rememberTask(
+              binding.contextSaved = await context.rememberTask(
                 binding.channelId,
                 binding.messageTs,
                 userId,
                 current.id,
-              );
-              binding.contextSaved = true;
+              ).then(() => true).catch(() => false);
             }
           } catch {
             console.warn(
@@ -532,13 +568,12 @@ export async function notifyParticipation(
           let binding = delivery.deliveries[userId];
           if (binding?.messageTs) {
             if (context.rememberTask && !binding.contextSaved && binding.channelId) {
-              await context.rememberTask(
+              binding.contextSaved = await context.rememberTask(
                 binding.channelId,
                 binding.messageTs,
                 userId,
                 current.id,
-              );
-              binding.contextSaved = true;
+              ).then(() => true).catch(() => false);
               await repository.save(current);
             }
             continue;
@@ -556,7 +591,11 @@ export async function notifyParticipation(
             failed.add(userId);
             continue;
           }
-          if (context.executionId && delivery.kind !== "field") {
+          if (
+            context.executionId &&
+            (delivery.kind !== "field" ||
+              !!current.participation.fieldRequests?.[delivery.reference]?.patch)
+          ) {
             await context.prepareInteractivity?.();
           }
           const text = textFor(current, delivery, userId);
@@ -566,7 +605,9 @@ export async function notifyParticipation(
               text,
               unfurl_links: false,
               unfurl_media: false,
-              ...(context.executionId && delivery.kind !== "field"
+              ...(context.executionId &&
+                  (delivery.kind !== "field" ||
+                    !!current.participation.fieldRequests?.[delivery.reference]?.patch)
                 ? { blocks: blocks(current, eventKey, userId, binding, delivery, text) }
                 : {}),
               client_msg_id: binding.id,
@@ -581,11 +622,19 @@ export async function notifyParticipation(
           binding.renderedText = text;
           await repository.save(current);
           if (context.rememberTask) {
-            await context.rememberTask(dm.channel.id, sent.ts, userId, current.id);
-            binding.contextSaved = true;
+            binding.contextSaved = await context.rememberTask(
+              dm.channel.id,
+              sent.ts,
+              userId,
+              current.id,
+            ).then(() => true).catch(() => false);
             await repository.save(current);
           }
-          if (context.executionId && delivery.kind !== "field") interactive = true;
+          if (
+            context.executionId &&
+            (delivery.kind !== "field" ||
+              !!current.participation.fieldRequests?.[delivery.reference]?.patch)
+          ) interactive = true;
         } catch {
           failed.add(userId);
         }
@@ -636,15 +685,12 @@ async function handleParticipationActionUnlocked(
       binding.executionId !== action.executionId ||
       binding.channelId !== action.channelId || binding.messageTs !== action.messageTs
     ) return { ok: false, error: "This control is not available." };
-    if (delivery?.kind === "field") {
-      return { ok: false, error: "Field requests do not have response buttons." };
-    }
     const isCollaboration = action.actionId === COLLAB_ACCEPT ||
       action.actionId === COLLAB_REJECT;
     if ((delivery.kind === "collaboration") !== isCollaboration) {
       return { ok: false, error: "This control does not match the request." };
     }
-    const context = {
+    const context: TaskContext = {
       userId: action.userId,
       channelId: action.channelId,
       messageTs: action.actionTs ??
@@ -660,7 +706,45 @@ async function handleParticipationActionUnlocked(
         action.userId,
         delivery.workspaceId,
       );
-      const result = isCollaboration
+      if (delivery.kind === "field" && action.actionId === REQUEST_APPROVE) {
+        const patch = task.participation!.fieldRequests?.[delivery.reference]?.patch;
+        const groups = [
+          ...new Set(
+            [...patch?.assignees ?? [], ...patch?.set?.assignees ?? []].filter((id) =>
+              /^S[A-Z0-9]+$/.test(id)
+            ),
+          ),
+        ];
+        context.groupMembers = {};
+        for (const group of groups) {
+          const members = await dependencies.client.usergroups.users.list({
+            usergroup: group,
+            include_disabled: false,
+            ...(delivery.workspaceId ? { team_id: delivery.workspaceId } : {}),
+          });
+          if (
+            !members.ok || !Array.isArray(members.users) || !members.users.length ||
+            !members.users.every((id) =>
+              typeof id === "string" && /^[UW][A-Z0-9]+$/.test(id)
+            )
+          ) {
+            throw new TaskCommandError(
+              "The proposed team could not be verified. Please retry.",
+            );
+          }
+          context.groupMembers[group] = members.users as string[];
+        }
+      }
+      const result = delivery.kind === "field"
+        ? await respondToTaskFields(
+          task,
+          delivery.reference,
+          action.actionId === REQUEST_APPROVE,
+          context,
+          dependencies.repository,
+          access,
+        )
+        : isCollaboration
         ? await respondToCollaboration(
           task,
           action.actionId === COLLAB_ACCEPT ? "accept" : "reject",
@@ -682,13 +766,17 @@ async function handleParticipationActionUnlocked(
       current = result.task;
     }
     const assignments =
-      (current.deleted || current.completed) && dependencies.notificationStore
+      (current.deleted || current.completed || delivery.kind === "field") &&
+        dependencies.notificationStore
         ? await notifyTaskAssignments(
           current,
           delivery.workspaceId,
           dependencies.client,
           dependencies.notificationStore,
-          { loadAccess: dependencies.loadAccess, executionId: action.executionId },
+          {
+            loadAccess: dependencies.loadAccess,
+            executionId: dependencies.deliveryExecutionId ?? action.executionId,
+          },
         )
         : { failed: [], interactive: false };
     const notifications = await notifyParticipation(
@@ -698,7 +786,7 @@ async function handleParticipationActionUnlocked(
       {
         loadAccess: dependencies.loadAccess,
         rememberTask: dependencies.rememberTask,
-        executionId: action.executionId,
+        executionId: dependencies.deliveryExecutionId ?? action.executionId,
       },
       dependencies.repository,
     );
@@ -732,7 +820,9 @@ async function handleParticipationActionUnlocked(
     }
     if (
       dependencies.notificationStore && dependencies.client.functions &&
-      !notifications.failed.length
+      !notifications.failed.length &&
+      (!dependencies.deliveryExecutionId ||
+        dependencies.deliveryExecutionId === action.executionId)
     ) {
       await withKeyLock(task.id, async () => {
         const final = await dependencies.repository.findById(task.id) as
@@ -744,7 +834,8 @@ async function handleParticipationActionUnlocked(
         ) return;
         const pendingParticipation = Object.values(final.participation.deliveryEvents)
           .some((event) =>
-            event.kind !== "field" &&
+            (event.kind !== "field" ||
+              !!final.participation!.fieldRequests?.[event.reference]?.patch) &&
             Object.values(event.deliveries ?? {}).some((item) =>
               item.executionId === action.executionId && item.status === "pending"
             )
@@ -759,6 +850,13 @@ async function handleParticipationActionUnlocked(
             )
           ) return;
         }
+        final.participation.completedExecutions = [
+          ...new Set([
+            ...final.participation.completedExecutions ?? [],
+            action.executionId,
+          ]),
+        ];
+        await dependencies.repository.save(final);
         const completed = await dependencies.client.functions!.completeSuccess({
           function_execution_id: action.executionId,
           outputs: { ignored: false },
@@ -768,14 +866,12 @@ async function handleParticipationActionUnlocked(
           !["already_complete", "function_execution_already_completed"].includes(
             completed.error ?? "",
           )
-        ) throw new Error("Cannot finish participation interaction.");
-        final.participation.completedExecutions = [
-          ...new Set([
-            ...final.participation.completedExecutions ?? [],
-            action.executionId,
-          ]),
-        ];
-        await dependencies.repository.save(final);
+        ) {
+          final.participation.completedExecutions = final.participation
+            .completedExecutions.filter((id) => id !== action.executionId);
+          await dependencies.repository.save(final);
+          throw new Error("Cannot finish participation interaction.");
+        }
       });
     }
     return {

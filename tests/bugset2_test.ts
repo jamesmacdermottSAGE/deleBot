@@ -138,7 +138,7 @@ Deno.test("assigning a new person after acceptance never reinvites the original 
     repository,
     access,
   );
-  assert(reassigned.task.assignees.join() === "UBOB");
+  assert(reassigned.task.assignees.join() === "UALICE,UBOB");
   assert(reassigned.task.assignmentEvents?.["DTEST:2.2"].join() === "UBOB");
   assert(
     !pendingAssignmentNodes(reassigned.task.assignmentTree!).some((node) =>

@@ -299,7 +299,7 @@ Deno.test("reject-request buttons update both named messages and preserve the re
     )!;
     const result = await handleParticipationAction({
       actionId: REQUEST_REJECT,
-      value: invite.blocks![1].elements[1].value,
+      value: invite.blocks!.find((block) => block.type === "actions")!.elements[1].value,
       userId: "UMANAGER",
       channelId: invite.channel,
       messageTs: invite.ts,

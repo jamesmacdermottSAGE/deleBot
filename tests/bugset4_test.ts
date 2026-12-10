@@ -27,10 +27,14 @@ Deno.test("BS4 deletion updates cards and sends one top-level DM per participant
   assert("outputs" in result, JSON.stringify(result));
   const notices = f.posts.slice(count);
   assert(
-    notices.length === 1 && notices.every((post) => !post.thread_ts),
+    notices.length === 0,
     JSON.stringify(notices),
   );
-  assert(notices[0].channel === "DUALICE");
+  assert(
+    f.updates.some((post) =>
+      post.channel === "DUALICE" && post.text.includes("Deleted by <@UCREATOR>")
+    ),
+  );
   assert(!notices.some((post) => post.channel === "DUCREATOR"));
   assert(notices.every((post) => post.text.includes("Deleted by <@UCREATOR>")));
   for (const original of originals) {
@@ -349,9 +353,10 @@ Deno.test("BS4 approved deletions send top-level DMs and refresh original approv
     assert(f.task().deleted && f.task().deletedBy === "UCREATOR");
     const notices = f.posts.slice(count);
     assert(
-      notices.length === 1 &&
-        notices.every((post) => !post.thread_ts && /deleted/i.test(post.text)) &&
-        notices[0].channel === "DUALICE",
+      notices.length === 0 &&
+        f.updates.some((post) =>
+          post.channel === "DUALICE" && /deleted/i.test(post.text)
+        ),
       JSON.stringify(notices),
     );
   }

@@ -33,6 +33,10 @@ interface Client {
     };
   };
 }
+const writes = new WeakMap<object, Map<string, string>>();
+const pending = new WeakMap<object, Map<string, Promise<void>>>();
+const quota = new WeakMap<object, number>();
+
 export class SlackDmContexts implements DmContexts {
   constructor(private client: Client) {}
   async get(channel: string, thread: string, user: string): Promise<string[]> {
@@ -46,7 +50,18 @@ export class SlackDmContexts implements DmContexts {
         }),
     );
     if (!result.ok) throw new Error("Cannot read DM task context.");
-    if (!result.item || !Object.keys(result.item).length) return [];
+    if (!result.item || !Object.keys(result.item).length) {
+      if (thread === "latest" || !/^\d+\.\d+$/.test(thread)) return [];
+      const display = await this.client.apps.datastore.get({
+        datastore: "task_displays",
+        id: `${channel}:${thread}`,
+      });
+      const row = display.ok ? display.item : undefined;
+      return row && typeof row.task_id === "string" &&
+          (row.user_id === user || user === "*")
+        ? [row.task_id]
+        : [];
+    }
     if (
       result.item.id !== id || result.item.user_id !== user ||
       (result.item.task_ids !== undefined && !Array.isArray(result.item.task_ids)) ||
@@ -63,20 +78,52 @@ export class SlackDmContexts implements DmContexts {
     ids: string[],
     kind?: "card" | "context" | "invitation",
   ) {
+    const id = `${channel}:${thread}:${user}`;
+    const item = {
+      id,
+      user_id: user,
+      ...(ids.length ? { task_ids: [...new Set(ids)] } : {}),
+      ...(kind ? { message_kind: kind } : {}),
+    };
+    const signature = JSON.stringify(item);
+    let saved = writes.get(this.client);
+    if (!saved) writes.set(this.client, saved = new Map());
+    let inflight = pending.get(this.client);
+    if (!inflight) pending.set(this.client, inflight = new Map());
+    const previous = inflight.get(id);
+    if (previous) await previous.catch(() => undefined);
+    if (thread !== "latest" && saved.get(id) === signature) return;
+    if ((quota.get(this.client) ?? 0) > Date.now()) {
+      throw new Error("Slack task context quota is temporarily exhausted.");
+    }
+    const write = this.put(item).then((ok) => {
+      if (ok) {
+        if (saved!.size >= 1000) saved!.delete(saved!.keys().next().value!);
+        saved!.set(id, signature);
+      }
+    });
+    inflight.set(id, write);
+    try {
+      await write;
+    } finally {
+      if (inflight.get(id) === write) inflight.delete(id);
+    }
+  }
+  private async put(item: Record<string, unknown>): Promise<boolean> {
     const result = await retrySlack(
       "dm_context.put",
       () =>
         this.client.apps.datastore.put({
           datastore: DmContextsDatastore.name,
-          item: {
-            id: `${channel}:${thread}:${user}`,
-            user_id: user,
-            ...(ids.length ? { task_ids: [...new Set(ids)] } : {}),
-            ...(kind ? { message_kind: kind } : {}),
-          },
+          item,
         }),
     );
+    if (!result.ok && (result as { error?: string }).error === "team_quota_exceeded") {
+      quota.set(this.client, Date.now() + 60000);
+      throw new Error("Slack task context quota is temporarily exhausted.");
+    }
     if (!result.ok) throw new Error("Cannot save DM task context.");
+    return true;
   }
 }
 

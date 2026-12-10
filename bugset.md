@@ -11,6 +11,7 @@
   - [Bug Set 4](#bug-set-4)
   - [Bug Set 5](#bug-set-5)
   - [Bug Set 6](#bug-set-6)
+  - [Bug Set 7](#bug-set-7)
 
 ## Key
 
@@ -26,6 +27,10 @@
 - `*` means "blocks a field from being amended" (unless user has access)
 - `**` means "sets field alteration to request only" (unless user has access)
 - `||` separates task trees that remain related
+- `close` means closes all open requests made by the user ie. deletion collaboration etc.
+- `x(t)` means user `x` creates task `t```
+- `t(x)` means task `t` is assigned to user `x`
+- `x , y, z, x1, x2, ...` = users , `t, t1, t2, ...` = task, `f, f1, f2, ...` = arbitrary fields of a task
 
 ## Bug Set 1
 
@@ -300,4 +305,173 @@
   A task needs a name immediately after task. Quote names containing field words, e.g. task "Review due dates". Run task ? for help.
   ```
 
-- Message bugs
+## Bug Set 7
+
+- Add keyword close  to close all open requests, ie x -> y+, y ^^(delete), y close  the deletion request will be withdrawn and message to x  regarding the request will be deleted. Also close definition as closes all open requests, ie completion/deletion
+  sd0ce7evgx09_user  [1:48 PM]
+
+- (Note to self) Formulate a consistent and solid response formatting system for bot messages and updates
+  sd0ce7evgx09_user  [9:29 AM]
+
+- delete all is not working and failing
+  [9:30 AM]
+
+- delete on a task is giving
+
+  ```text
+  DeleBot Dev (local)  [9:30 AM]
+  Task #194686684897904: fieldEdit
+
+  Assignees:
+
+  Description:
+
+  Due:
+
+  Priority:
+
+   2 replies
+  ```
+
+  sd0ce7evgx09_user  [9:30 AM]
+
+  ```text
+  delete
+  DeleBot Dev (local)  [9:30 AM]
+  I couldn't confirm that the changes were saved. Check the task before trying again.
+  ```
+
+- ensure delete is working
+  [9:31 AM]
+
+- delete all should bypass access rights as it is a dev command that will be removed in release
+  [9:34 AM]
+
+- x -> y = t Assignees updated. Amended by @sd0ce7evgx09_user. for y despite not even accepting the task. y shouldnt get updates on t until accepted
+  image.png sd0ce7evgx09_user  [9:45 AM]
+
+-  can we fix the thing causing this message :
+
+  ```text
+  JamesM2  [9:43 AM]
+  task a11 assign @sd0ce7evgx09_user
+  4 replies
+  DeleBot Dev (local)  [9:43 AM]
+  Task #2531305604973650: a11
+
+  Assignees: @sd0ce7evgx09_user :hourglass_flowing_sand: Pending
+
+  Description:
+
+  Due:
+
+  Priority:
+
+  Access: @JamesM2
+
+  Links:
+
+  Jira:
+
+  GitHub:
+
+  Created by: @JamesM2
+
+  Completed:
+
+  ━━━━━━━━━━━━━━━━━━━━
+  JamesM2  [9:44 AM]
+  delete
+  DeleBot Dev (local)  [9:44 AM]
+  :wastebasket: a11 Deleted by @JamesM2.
+  [9:44 AM]
+  a11
+
+  Task saved. Earlier task messages could not be refreshed; list the task again for its latest state.
+  [9:45 AM]
+  ```
+
+- (From bs5) - delete all and delete responses should ensure all open requests are closes and updated. x -> y | x^(delete) , y’s ability to accept/reject request remains open when that message should be deleted
+  [9:48 AM]
+
+- ls is currently printing not the whole task, showing buttom show more/show less, ensure full message is always printed with no option to collapse/expand
+  sd0ce7evgx09_user  [9:56 AM]
+
+- x,y should not receive notifications ie
+
+  ```text
+  DeleBot Dev (local)  [9:48 AM]
+  :memo: blocking Blocked fields updated. Request-only fields updated. Amended by @sd0ce7evgx09_user.
+  ```
+
+  for x -> y+ | x*(f) this is the same for making a field request only x -> y+ | x**(f)
+  [9:58 AM]
+
+- Thread response message should look nicer
+  sd0ce7evgx09_user  [9:48 AM]
+
+  ```text
+  block links
+  DeleBot Dev (local)  [9:48 AM]
+  :memo: blocking Blocked fields updated. Request-only fields updated.
+  ```
+
+  to maybe look like field f has been blocked, and should only show as confirmation to the person blocking the field
+  [9:59 AM]
+
+- can we remove seperation lines in thread apart from when tasks are printed ie
+
+  ```text
+  DeleBot Dev (local)  [9:48 AM]
+  ---------------------------
+  blocking
+
+  You need Access to change blocked fields or their restrictions.
+  ```
+
+  sd0ce7evgx09_user  [10:15 AM]
+
+- Make field request accept/rejection look nicer, add emojis or something? Currently:
+
+  ```text
+  DeleBot Dev (local)  [10:14 AM]
+  blocking
+
+  field change request for due date was rejected.
+  [10:14 AM]
+  blocking
+
+  field change request for due date was fulfilled.
+  [10:16 AM]
+  ```
+
+- Can all delebot messages in the Dm chat (ie not threads) be seperated at the top and bottom by a line?
+  sd0ce7evgx09_user  [10:24 AM]
+
+- In thread, remove requests (x**!(f)) should remove need to request to change field f or running just remove requests removes need to request on all fields
+  [10:24 AM]
+
+- User should not be able to delegate any bots ie delebot and slackbot
+  [10:26 AM]
+
+-  Add field phase, purpose of this is to describe the current phase of development ie to do, in testing etc, if task is marked as complete, phase will be automatically be set as complete
+  sd0ce7evgx09_user  [10:32 AM]
+
+- Add keyword git ie x(t), x^(git = github.com)  , enabling users to link the github page via command git rather than typing github. Still allow users to use github though. All edit field commands should be case insensitive
+
+- Message bugs.p-ia4_client--huddle-workspace-in-sidebar {
+
+  ```text
+        --huddlesWorkspaceHeight: 0px;
+      }
+    .p-ia4_client--floating-workspace-in-sidebar {
+          --calendarJitWorkspaceHeight: 0px;
+        }
+  Slackbot, Enterprise search, and 8 more AI features are turned on f
+  ```
+
+- Implement better response messages as to whats going wrong, try be more descriptive instead of returning messages like
+
+  ```text
+  Your response was saved, but some assignment messages could not be delivered or updated. Retry this response, or update the task to retry delivery.
+  ```
