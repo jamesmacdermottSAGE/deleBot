@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1254" height="1254" viewBox="0 0 1254 1254">
+  <title>DeleBot icon</title>
+  <desc>A white branching tree of five rounded squares on teal, with two crosses and one check mark.</desc>
+  <rect width="1254" height="1254" fill="#037A79"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="55" stroke-linecap="butt" stroke-linejoin="miter">
+    <path d="M698 360V420 M548 546 698 420 849 546"/>
+    <path d="M485.5 732V767 M368 889 485.5 767 603 889"/>
+  </g>
+  <g fill="#FFFFFF">
+    <rect x="576.5" y="140.5" width="242" height="241" rx="60"/>
+    <rect x="368.5" y="520.5" width="230.5" height="235.5" rx="60"/>
+    <rect x="788" y="520.5" width="233" height="235.5" rx="60"/>
+    <rect x="233" y="868.5" width="224" height="235.5" rx="60"/>
+    <rect x="535" y="868.5" width="230" height="235.5" rx="60"/>
+  </g>
+  <g fill="none" stroke="#037A79" stroke-width="37" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M858 592 952 686 M952 592 858 686"/>
+    <path d="M304 942 387 1028 M387 942 304 1028"/>
+    <path d="M593 994 634 1032 709 950"/>
+  </g>
+</svg>

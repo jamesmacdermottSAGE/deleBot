@@ -28,7 +28,7 @@
 - `**` means "sets field alteration to request only" (unless user has access)
 - `||` separates task trees that remain related
 - `close` means closes all open requests made by the user ie. deletion collaboration etc.
-- `x(t)` means user `x` creates task `t```
+- `x(t)` means user `x` creates task `t`
 - `t(x)` means task `t` is assigned to user `x`
 - `x , y, z, x1, x2, ...` = users , `t, t1, t2, ...` = task, `f, f1, f2, ...` = arbitrary fields of a task
 
@@ -204,9 +204,9 @@
 
 ## Bug Set 6
 
-- x -> y! | x^(delete) , y is receiving a new notification for this task that it has been deleted, even though they have rejected the task and have no involvement in it
+- `x -> y! | x^(delete)` , y is receiving a new notification for this task that it has been deleted, even though they have rejected the task and have no involvement in it
 - Make new date keywords : using tomorrow will update the task with tomorrows date rather than ‘tomorrow’ this goes for days too ie 3 days updates to the date in 3 days. Not using a keyphrase, allows anything else, ie due soonish
-- x -> y(t1+,t2!) still results in errors when performed in quick succession :
+- `x -> y(t1+,t2!)` still results in errors when performed in quick succession :
 
   ```text
   I could not finish this assignment response. Retry it, or use the task's thread. The saved task state will be checked before applying it again.
@@ -220,33 +220,33 @@
           Slack is refusing messages in this DM. Restart DeleBot and check that the app Messages tab allows messages. Your saved task changes are retained.
   ```
 
-- (From bs5) - delete all and delete responses should ensure all open requests are closes and updated. x -> y | x^(delete) , y’s ability to accept/reject request remains open when that message should be deleted
+- (From bs5) - delete all and delete responses should ensure all open requests are closes and updated. `x -> y | x^(delete)` , y’s ability to accept/reject request remains open when that message should be deleted
 - Make clear do the same thing as space
 - Make a new document named bugReports, that will give some detailed info or questions in bugset ie when a bug has a question Is it possible for the bot to send a message without notification? User shoudnt be notified when they run command space for example. It will write the question then response in this document, so when ai fixes a bugset, it will perform fixes and provide details on things like these
 - (From bs5) - Your response was saved, but some assignment messages could not be delivered or updated. Retry this response, or update the task to retry delivery. has turned into: The task was saved, but some assignment notifications could not be delivered. DeleBot will retry pending notifications when you next update this task. ??
 - bot is still very very slow
-- x(t) | y^^(delete) | x^! gives x message :
+- `x(t) | y^^(delete) | x^!` gives x message :
 
   ```text
   Only visible to you
   The response was saved, but some messages could not be updated. Try again.
   ```
 
-- (From bs5) - assign keyword should add assignees not replace the current one, edit assign should replace all current assignees with users that follow ie x -> y+ | x -> z+ = t(y,z) but x -> y+ | x^(-> z+) = t(z) , still not working, assign me is removing the previous assignee
+- (From bs5) - assign keyword should add assignees not replace the current one, edit assign should replace all current assignees with users that follow ie `x -> y+ | x -> z+ = t(y,z)` but `x -> y+ | x^(-> z+) = t(z)` , still not working, assign me is removing the previous assignee
 - Error on console:
 
   ```json
   {"event":"slack_call_failed","operation":"dm_context.put","error":"team_quota_exceeded"}
   ```
 
-- In thread, for x^(f) they should not be told who it is amended by in their own thread ie:
+- In thread, for `x^(f)` they should not be told who it is amended by in their own thread ie:
 
   ```text
   access @JamesM2
   :memo: t2 Access updated. Amended by @sd0ce7evgx09_user.
   ```
 
-  For x -> y+ | x^(access y) y gets t2 Access updated. Amended by @sd0ce7evgx09_user. but should get unique message saying that they have been granted access to t2 here
+  For `x -> y+ | x^(access y)` y gets t2 Access updated. Amended by @sd0ce7evgx09_user. but should get unique message saying that they have been granted access to t2 here
 - Thread tasks are not staying in date, for both y updating t and even assignments as shown
 
   ```text
@@ -297,7 +297,7 @@
   These messages also stack up as new messages are sent out when a task is deleted
   ```
 
-- (From bs5) - x^(name = 't') || x^(name = 't') , second tree isnt accepted and task isnt created as user is either trying to edit the task to have the same name or creating a task with an existing name. When user does this, bot shows task already exists, then prints the task
+- (From bs5) - `x^(name = 't') || x^(name = 't')` , second tree isnt accepted and task isnt created as user is either trying to edit the task to have the same name or creating a task with an existing name. When user does this, bot shows task already exists, then prints the task
 - (From bs5) - Tasks can have keywords in their name, provided they are capitalised task Assign should create task named Assign, no error or problem responses should change, jsut allow for this to happen
 
   ```text
@@ -307,7 +307,7 @@
 
 ## Bug Set 7
 
-- Add keyword close  to close all open requests, ie x -> y+, y ^^(delete), y close  the deletion request will be withdrawn and message to x  regarding the request will be deleted. Also close definition as closes all open requests, ie completion/deletion
+- Add keyword close  to close all open requests, ie `x -> y+`, `y ^^(delete)`, y close  the deletion request will be withdrawn and message to x  regarding the request will be deleted. Also close definition as closes all open requests, ie completion/deletion
   sd0ce7evgx09_user  [1:48 PM]
 
 - (Note to self) Formulate a consistent and solid response formatting system for bot messages and updates
@@ -347,7 +347,7 @@
 - delete all should bypass access rights as it is a dev command that will be removed in release
   [9:34 AM]
 
-- x -> y = t Assignees updated. Amended by @sd0ce7evgx09_user. for y despite not even accepting the task. y shouldnt get updates on t until accepted
+- `x -> y = t` Assignees updated. Amended by @sd0ce7evgx09_user. for y despite not even accepting the task. y shouldnt get updates on t until accepted
   image.png sd0ce7evgx09_user  [9:45 AM]
 
 -  can we fix the thing causing this message :
@@ -391,7 +391,7 @@
   [9:45 AM]
   ```
 
-- (From bs5) - delete all and delete responses should ensure all open requests are closes and updated. x -> y | x^(delete) , y’s ability to accept/reject request remains open when that message should be deleted
+- (From bs5) - delete all and delete responses should ensure all open requests are closes and updated. `x -> y | x^(delete)` , y’s ability to accept/reject request remains open when that message should be deleted
   [9:48 AM]
 
 - ls is currently printing not the whole task, showing buttom show more/show less, ensure full message is always printed with no option to collapse/expand
@@ -404,7 +404,7 @@
   :memo: blocking Blocked fields updated. Request-only fields updated. Amended by @sd0ce7evgx09_user.
   ```
 
-  for x -> y+ | x*(f) this is the same for making a field request only x -> y+ | x**(f)
+  for `x -> y+ | x*(f)` this is the same for making a field request only `x -> y+ | x**(f)`
   [9:58 AM]
 
 - Thread response message should look nicer
@@ -448,7 +448,7 @@
 - Can all delebot messages in the Dm chat (ie not threads) be seperated at the top and bottom by a line?
   sd0ce7evgx09_user  [10:24 AM]
 
-- In thread, remove requests (x**!(f)) should remove need to request to change field f or running just remove requests removes need to request on all fields
+- In thread, remove requests `(x**!(f))` should remove need to request to change field f or running just remove requests removes need to request on all fields
   [10:24 AM]
 
 - User should not be able to delegate any bots ie delebot and slackbot
@@ -457,18 +457,7 @@
 -  Add field phase, purpose of this is to describe the current phase of development ie to do, in testing etc, if task is marked as complete, phase will be automatically be set as complete
   sd0ce7evgx09_user  [10:32 AM]
 
-- Add keyword git ie x(t), x^(git = github.com)  , enabling users to link the github page via command git rather than typing github. Still allow users to use github though. All edit field commands should be case insensitive
-
-- Message bugs.p-ia4_client--huddle-workspace-in-sidebar {
-
-  ```text
-        --huddlesWorkspaceHeight: 0px;
-      }
-    .p-ia4_client--floating-workspace-in-sidebar {
-          --calendarJitWorkspaceHeight: 0px;
-        }
-  Slackbot, Enterprise search, and 8 more AI features are turned on f
-  ```
+- Add keyword git ie `x(t)`, `x^(git = github.com)`  , enabling users to link the github page via command git rather than typing github. Still allow users to use github though. All edit field commands should be case insensitive
 
 - Implement better response messages as to whats going wrong, try be more descriptive instead of returning messages like
 
