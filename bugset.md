@@ -5,6 +5,7 @@
 - [Bug Sets](#bug-sets)
   - [Index](#index)
   - [Key](#key)
+  - [Key Rules](#key-rules)
   - [Bug Set 1](#bug-set-1)
   - [Bug Set 2](#bug-set-2)
   - [Bug Set 3](#bug-set-3)
@@ -30,8 +31,13 @@
 - `close` means closes all open requests made by the user ie. deletion collaboration etc.
 - `x(t)` means user `x` creates task `t`
 - `t(x)` means task `t` is assigned to user `x`
-- `x , y, z, x1, x2, ...` = users , `t, t1, t2, ...` = task, `f, f1, f2, ...` = arbitrary fields of a task
+- `t(f = d)` means for task `t` field `f` is set as data `d`
+- `x , y, z, x1, x2, ...` = users , `t, t1, t2, ...` = task, `f, f1, f2, ...` = arbitrary fields of a task, `d, d1, d2, ...` = arbitrary values of data
 - `=` means results in. This does not change the flow, but is instead can be used as an indicator for current task state
+
+## Key Rules
+
+- For all flows `F` assume flow is operated on task `t` unless stated otherwise
 
 ## Bug Set 1
 
