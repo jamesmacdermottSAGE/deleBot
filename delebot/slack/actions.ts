@@ -1,4 +1,6 @@
-import { taskTitle } from "./messages.ts";
+import { replyBlocks, taskTitle } from "./messages.ts";
+import { validateHumanRecipients } from "./recipients.ts";
+import { deliveryFailureText } from "./errors.ts";
 import { queueMessageAction } from "./action_feedback.ts";
 import { TaskLockTimeoutError, withKeyLock } from "../tasks/mutation.ts";
 import {
@@ -55,6 +57,7 @@ interface ApiResult {
   error?: string;
 }
 export interface AssignmentClient extends NotificationClient {
+  users?: Parameters<typeof validateHumanRecipients>[0]["users"];
   chat: NotificationClient["chat"] & {
     update(
       args: { channel: string; ts: string; text: string; blocks: MessageBlocks },
@@ -282,7 +285,7 @@ async function renderDecision(
       channel: invitation.channelId!,
       ts: invitation.messageTs!,
       text: notice!.text,
-      blocks: [],
+      blocks: replyBlocks(notice!.text, invitation.channelId!),
     });
     if (
       !updated.ok &&
@@ -356,7 +359,7 @@ async function renderDecision(
       channel,
       ts,
       text,
-      blocks: [],
+      blocks: replyBlocks(text, channel),
     });
     if (
       !result.ok &&
@@ -437,8 +440,7 @@ async function deliverDecision(
     return {
       ok: false,
       interactive: true,
-      error:
-        "Your response was saved, but some assignment messages could not be delivered or updated. Retry this response, or update the task to retry delivery.",
+      error: deliveryFailureText(delivery),
     };
   }
   return { ok: true, interactive: delivery.interactive };
@@ -691,7 +693,7 @@ async function handleAssignmentActionUnlocked(
           }
           : { ok: true, interactive: true };
       }
-      await deleteTask(
+      bound.task = await deleteTask(
         bound.task,
         {
           channelId: action.channelId,
@@ -701,7 +703,6 @@ async function handleAssignmentActionUnlocked(
         dependencies.repository,
         access,
       );
-      bound.task = { ...bound.task, deleted: true, deletedBy: action.userId };
       bound.invitation.status = "rejected";
       await dependencies.store.save(bound.batch);
       return await deliverDecision(bound, dependencies);
@@ -903,6 +904,7 @@ async function targetViewError(
   bound: BoundInvitation,
   dependencies: AssignmentDependencies,
 ): Promise<string | undefined> {
+  await validateHumanRecipients(dependencies.client, targets);
   for (const target of targets) {
     if (/^[UW]/.test(target)) {
       if (canViewTask(bound.task, { userId: target, teamIds: [] })) continue;
@@ -1007,8 +1009,13 @@ export async function handleAssignmentSubmission(
       undefined,
       submission.note?.trim(),
     );
-  } catch {
-    return { ok: false, error: "I could not delegate this task. Please try again." };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof TaskCommandError
+        ? error.message
+        : "I could not delegate this task. Please try again.",
+    };
   }
 }
 

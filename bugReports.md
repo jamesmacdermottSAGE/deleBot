@@ -70,3 +70,58 @@ The item has no reproduction steps. The detailed message cases above are covered
 Automated checks passed: `deno task check`, `deno task test` (443 passed, including 21 new bug set 6 regressions), `deno task lint`, and `deno fmt --check` on the configured source and test files. Regression cases are in `tests/bugset6_test.ts`; existing tests were updated where this bug set changes the required behavior.
 
 After restarting the local app, create two tasks for a second user and accept one while rejecting the other. Confirm that Delegate opens, Cancel restores working controls, and an old extra click has no effect. Check an original card after acceptance and a priority edit. Grant Access and check the recipient's wording. Configure `requests link`, submit a link edit without Access, and approve or reject it. Finally, in a development app containing only disposable tasks, test regular deletion and `delete all`, confirming that all request controls close and deletion notices do not stack.
+
+## Bug set 7 fixes
+
+Implemented 10 December 2026. Verification uses simulated Slack clients and real task
+serialization; no live Slack messages or real task data were deleted during testing.
+
+| Reported problem | Change and verification |
+| --- | --- |
+| Withdraw open requests with `close` | `close` withdraws the sender's pending completion, reopening, deletion, field-change and collaboration requests across visible tasks. Recipient messages are removed; requester confirmations show withdrawal. Accepted collaborators, assignments and other users' requests remain. Failed cleanup can be retried. Stale buttons and replayed close events cannot apply a withdrawn request or cancel requests created later. |
+| Delete fails or reports an unconfirmed save | Task reads and saves retry transient Slack errors. Deletion saves a deleted record and cancels pending participation requests in the same write. Errors now distinguish datastore permissions, quotas, expired connections and network failures. Tests cover an unassigned task, transient failed writes, denied writes and failed message cleanup. The original demo's exact Slack failure cannot be established from its generic message alone. |
+| Delete reports “Task saved” after deleting the task | Saved deletion and Slack message cleanup are treated separately. A cleanup failure explicitly says the task is deleted and identifies the remaining cleanup. `delete` in the original task thread retries cleanup without recreating or editing the task. Successful deletion updates existing cards without posting a second confirmation. |
+| `delete all` fails and must bypass Access | Development reset reads all records directly, including private tasks, without requiring task Access. It marks tasks deleted before removing records. One task's cleanup failure no longer prevents attempts on the others; failed cleanup retains records for retrying. Invitation, request and display cleanup are attempted independently. A second collection includes records created while sending deletion notices. Partial bulk responses retry only failed IDs. |
+| Open controls survive deletion | Pending action requests, field requests and collaboration invitations close when deletion is saved. Their delivered request messages are removed where possible; assignment messages lose their actions and show deletion. An approved deletion request retains its approved outcome. Old buttons cannot change the deleted task, even if Slack refuses message cleanup. |
+| Pending assignees get amendment DMs | Pending recipients receive their invitation and refreshed cards. New amendment DMs require accepted ownership, accepted collaboration or creator status. A personal Access-granted notice remains an explicit exception. Deletion continues to close pending invitations. |
+| Blocking and request-only changes notify everyone | Restriction-only changes refresh task cards but send a confirmation only to their editor. Confirmations identify fields and actions, for example “Links blocked” or “Due date set to request-only”. Ordinary authorized metadata edits still notify accepted participants. |
+| Remove request-only restrictions | `remove requests FIELD` removes selected restrictions; bare `remove requests` removes all request-only restrictions. Access is required. Tests verify subsequent edits no longer need approval. |
+| Message formatting and collapsed lists | Persistent top-level DM messages have top and bottom borders, including updated invitation outcomes. Short thread confirmations have none; full task cards retain their boundaries. All section blocks request full expansion, including card refreshes, using Slack's documented `expand: true`. Field decisions show ✅ Changes approved, ❌ Changes rejected, or a withdrawal/cancellation indicator, followed by the affected fields. |
+| Delegation to bots | Direct assignments, text delegation, collaboration invitations and delegation form submissions check Slack's user profile and refuse bot/app accounts. Slackbot is rejected explicitly. Invalid recipients leave the assignment unchanged and the form invitation usable. |
+| Add `phase` | Phase is a persisted optional field, editable with `phase In testing`, replaceable with `edit phase ...`, and clearable with `delete phase`. It supports blocks and request-only proposals. Direct and approved completion set it to `Complete`; reopening clears that automatic value. Existing records need no data migration. |
+| Add `git` and case-insensitive edits | `git` aliases `github` for adding, replacing, clearing and restricting the GitHub link field. Bare domains such as `git github.com/example/repo` gain HTTPS. Editing keywords ignore case; the existing capitalised-task-name convention remains. |
+| Unhelpful assignment delivery errors | Delivery warnings identify affected people or teams. DM-open, invitation-send, team-membership and invitation-update failures include the Slack operation and error code when available, with an appropriate retry or permissions instruction. Saved task state is distinguished from unconfirmed delivery. Raw exception contents are not included in replies. |
+
+### Verification
+
+`deno task check`, `deno task test` (**469 passed**, including 26 new bug set 7
+regressions), and `deno task lint` pass. Source/test formatting and Git whitespace
+checks also pass. Existing button-closure tests now check that action controls are
+absent while allowing formatted message content.
+
+Slack documents section expansion in its [section block reference](https://docs.slack.dev/reference/block-kit/blocks/section-block/)
+and reset batch sizes and partial failures in its [bulk deletion reference](https://docs.slack.dev/reference/methods/apps.datastore.bulkDelete/).
+These tests cannot establish real workspace latency or reproduce a local CLI
+`event_dispatch_failed` that occurs before command handling. Slack permissions,
+quotas and unavailable connections can still prevent delivery; the new responses
+report these separately from saved task changes.
+
+### Two-account smoke test
+
+Restart `slack run` so the added Phase datastore attribute is registered. With
+account A, create a task for B. Before accepting, B should get one invitation and
+no extra amendment DM when A edits the description. Accept as B, then check that a
+later description edit by A does notify B. Block a field as A and verify only A
+gets its confirmation.
+
+Set `requests due phase` as A. Edit those fields as B and approve or reject as A;
+check both accounts' message outcomes. Submit completion and deletion requests as
+B, then run `close` as B. A's pending request messages should disappear, B's
+confirmations should show withdrawal, and any stale controls should have no effect.
+
+Try `phase In testing`, `GIT github.com/example/repo`, completion, reopening and
+`remove requests`. Check a long `ls` task card before and after an edit. Try
+delegating to DeleBot or Slackbot; both should be refused. Finally, on disposable
+development tasks only, test `delete` and `delete all`, checking the original cards
+and open requests in both accounts. Live Slack rendering and delivery remain to be
+verified with this smoke test.

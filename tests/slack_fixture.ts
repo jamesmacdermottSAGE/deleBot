@@ -29,7 +29,7 @@ export function slackFixture(roundTrip = false) {
   let failContext = false, refuseDm = false, clock = 0;
   const client = {
     auth: { test: () => Promise.resolve({ ok: true, user_id: "UBOT" }) },
-    users: { info: () => Promise.resolve({ ok: true, user: {} }) },
+    users: { info: (_args: { user: string }) => Promise.resolve({ ok: true, user: {} }) },
     conversations: {
       info: () => Promise.resolve({ ok: true, channel: { context_team_id: "TTEST" } }),
       open: ({ users }: { users: string }) =>
@@ -158,7 +158,7 @@ export function slackFixture(roundTrip = false) {
         channel_id: channel,
         channel_type: "dm",
         user_id: user,
-        message_ts: `10.${++clock}`,
+        message_ts: `100.${String(++clock).padStart(6, "0")}`,
         text,
         ...(thread ? { thread_ts: thread } : {}),
       },
@@ -195,7 +195,7 @@ export function slackFixture(roundTrip = false) {
       channelId: invitation.channelId!,
       messageTs: invitation.messageTs!,
       executionId: invitation.executionId,
-      actionTs: `20.${++clock}`,
+      actionTs: `100.${String(++clock).padStart(6, "0")}`,
     }, {
       ...dependencies,
       client: { ...client, views: { open: () => Promise.resolve({ ok: true }) } },
@@ -222,7 +222,7 @@ export function slackFixture(roundTrip = false) {
         recipientId: user,
         bindingId: binding.id,
       }),
-      actionTs: `30.${++clock}`,
+      actionTs: `100.${String(++clock).padStart(6, "0")}`,
       note,
     }, { ...dependencies, notificationStore: store });
   }

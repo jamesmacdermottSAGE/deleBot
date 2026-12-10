@@ -220,7 +220,10 @@ Deno.test("global acceptance updates every competing pending DM to a closed acce
   for (const userId of ["UBOB", "UCAROL"]) {
     const changed = f.updated.find((message) => message.channel === `D${userId}`);
     assert(changed && changed.text.includes("Accepted by <@UALICE>"));
-    assert(changed.blocks.length === 0, "Other recipients must lose all action buttons");
+    assert(
+      changed.blocks.every((block) => block.type !== "actions"),
+      "Other recipients must lose all action buttons",
+    );
   }
   const batch = f.batches.get(`${f.task.id}:event1`)!;
   assert(

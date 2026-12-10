@@ -1238,8 +1238,8 @@ Deno.test("failed assignment notifications keep the saved task and retries deliv
   assert(repo.rows.size === 1 && repo.writes === 1);
   assert(posts[0].text.includes("Created task"));
   assert(
-    posts.at(-1)!.text.includes("task was saved") &&
-      posts.at(-1)!.text.includes("could not be delivered"),
+    posts.at(-1)!.text.includes("task change is saved") &&
+      posts.at(-1)!.text.includes("Assignment delivery needs attention"),
   );
   assert(notificationPosts.length === 1 && notificationPosts[0].channel === "DUJAMES");
   notificationClient.chat.postMessage = send;
@@ -1910,7 +1910,10 @@ Deno.test("an identical assign retry resumes failed delivery without reopening t
     text: "<@UBOT> assign <@UBOB>",
   };
   await handleMessage(assignment, f.client, repo);
-  assert(repo.writes === 2 && f.posts.at(-1)!.text.includes("could not be delivered"));
+  assert(
+    repo.writes === 2 &&
+      f.posts.at(-1)!.text.includes("Assignment delivery needs attention"),
+  );
   fail = false;
   await handleMessage(assignment, f.client, repo);
   assert(repo.writes === 2);

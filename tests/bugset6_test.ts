@@ -201,8 +201,8 @@ Deno.test("BS6 deletion closes all previously delivered assignment and approval 
     assert(
       f.removed.has(`${message.channel}:${message.ts}`) ||
         f.updates.findLast((post) =>
-            post.channel === message.channel && post.ts === message.ts
-          )?.blocks?.length === 0,
+          post.channel === message.channel && post.ts === message.ts
+        )?.blocks?.every((block) => block.type !== "actions"),
       JSON.stringify(message),
     );
   }
@@ -500,7 +500,7 @@ Deno.test("BS6 field proposals retain requester self references and notify new a
   );
   assert(
     f.updates.some((post) =>
-      post.ts === confirmation.ts && post.text.includes("was fulfilled")
+      post.ts === confirmation.ts && post.text.includes("✅ Changes approved")
     ),
   );
 });
@@ -515,7 +515,7 @@ Deno.test("BS6 field proposal rejection leaves values unchanged and updates requ
   assert(f.task().priority === 2);
   assert(
     f.updates.some((post) =>
-      post.ts === confirmation.ts && post.text.includes("was rejected")
+      post.ts === confirmation.ts && post.text.includes("❌ Changes rejected")
     ),
   );
 });

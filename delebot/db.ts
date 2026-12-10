@@ -16,6 +16,7 @@ export const TasksDatastore = DefineDatastore({
     deleted: { type: Schema.types.boolean },
     deleted_by: { type: Schema.slack.types.user_id },
     description: { type: Schema.types.string },
+    phase: { type: Schema.types.string },
     due_date: { type: Schema.types.string },
     urgency: { type: Schema.types.integer },
     priority: { type: Schema.types.integer },

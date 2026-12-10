@@ -9,6 +9,8 @@ import {
 import { type Task, TASK_FIELDS, type TaskAccess } from "./models.ts";
 import { validateAssignmentTree } from "./assignment_tree.ts";
 import { parseParticipation } from "./participation.ts";
+import { deletedTask } from "./lifecycle.ts";
+import { retrySlack } from "../slack/retry.ts";
 
 function workflowState(
   value: unknown,
@@ -83,6 +85,13 @@ export interface TaskRepository {
 
 export class TaskReferenceError extends Error {}
 
+export class TaskStorageError extends Error {
+  constructor(readonly operation: "read" | "save", readonly code: string) {
+    super(`Cannot ${operation} task: ${/^[a-z_]+$/.test(code) ? code : "unknown_error"}`);
+    this.name = "TaskStorageError";
+  }
+}
+
 interface DatastoreResult {
   ok: boolean;
   error?: string;
@@ -155,6 +164,8 @@ function fromRecord(row: Record<string, unknown>): Task {
       (!Number.isInteger(priority) || (priority as number) < 1 ||
         (priority as number) > 5)) ||
     typeof row.description !== "string" ||
+    (row.phase !== undefined &&
+      (typeof row.phase !== "string" || row.phase.length > 200)) ||
     !stringArray(row.links) || !stringArray(row.assignees) ||
     (row.jira_links !== undefined && !stringArray(row.jira_links)) ||
     (row.github_links !== undefined && !stringArray(row.github_links)) ||
@@ -216,6 +227,7 @@ function fromRecord(row: Record<string, unknown>): Task {
       ? {}
       : { editPerms: [...row.edit_perms as string[]] }),
     description: row.description as string,
+    phase: completed ? "Complete" : row.phase as string | undefined ?? "",
     dueDate: dueDate as string | null,
     priority: priority as Task["priority"],
     teams: [...teams],
@@ -333,6 +345,7 @@ function toRecord(task: Task): Record<string, unknown> {
     ...(task.viewPerms === undefined ? {} : { view_perms: task.viewPerms }),
     ...(task.editPerms === undefined ? {} : { edit_perms: task.editPerms }),
     description: task.description,
+    phase: task.completed ? "Complete" : task.phase ?? "",
     due_date: task.dueDate ?? "",
     ...(task.priority === null
       ? {}
@@ -402,12 +415,15 @@ export class SlackTaskRepository implements TaskRepository {
   }
 
   async findBySource(channelId: string, messageTs: string): Promise<Task | null> {
-    const result = await this.client.apps.datastore.get({
-      datastore: TasksDatastore.name,
-      id: `${channelId}:${messageTs}`,
-    });
+    const result = await retrySlack("tasks.get", () =>
+      this.client.apps.datastore.get({
+        datastore: TasksDatastore.name,
+        id: `${channelId}:${messageTs}`,
+      })).catch(() => {
+        throw new TaskStorageError("read", "network_error");
+      });
     if (!result.ok) {
-      throw new Error(`Cannot read task: ${result.error ?? "unknown_error"}`);
+      throw new TaskStorageError("read", result.error ?? "unknown_error");
     }
     if (!result.item || Object.keys(result.item).length === 0) return null;
     const task = await restoreLegacyNumber(result.item, fromRecord(result.item));
@@ -458,14 +474,17 @@ export class SlackTaskRepository implements TaskRepository {
   }
 
   async save(task: Task): Promise<void> {
-    const item = toRecord(task);
+    const item = toRecord(task.deleted ? deletedTask(task) : task);
     fromRecord(item);
-    const result = await this.client.apps.datastore.put({
-      datastore: TasksDatastore.name,
-      item,
-    });
+    const result = await retrySlack("tasks.put", () =>
+      this.client.apps.datastore.put({
+        datastore: TasksDatastore.name,
+        item,
+      })).catch(() => {
+        throw new TaskStorageError("save", "network_error");
+      });
     if (!result.ok) {
-      throw new Error(`Cannot save task: ${result.error ?? "unknown_error"}`);
+      throw new TaskStorageError("save", result.error ?? "unknown_error");
     }
   }
 

@@ -186,7 +186,8 @@ Deno.test("collaboration acceptance changes only collaborator membership and rem
   assert((await f.latest()).participation?.collaborators.UBOB.status === "accepted");
   assert((await f.latest()).assignees.join() === "UALICE");
   assert(
-    f.updates.at(-1)?.blocks.length === 0 && f.updates.at(-1)?.text.includes("accepted"),
+    f.updates.at(-1)?.blocks.every((block) => block.type !== "actions") &&
+      f.updates.at(-1)?.text.includes("accepted"),
   );
   assert(f.completed.join() === "FXTEST");
   assert((await handleParticipationAction(action, f.dependencies)).ok);
@@ -232,7 +233,10 @@ Deno.test("approval requests expand access teams, then one approval resolves eve
   assert(result.ok, result.error);
   assert((await f.latest()).completed);
   assert(
-    f.updates.length === 2 && f.updates.every((update) => update.blocks.length === 0),
+    f.updates.length === 2 &&
+      f.updates.every((update) =>
+        update.blocks.every((block) => block.type !== "actions")
+      ),
   );
   assert(f.completed.join() === "FXTEST");
 });
@@ -262,7 +266,7 @@ Deno.test("approval rejection leaves the task unchanged and an approved deletion
       Object.values(current.participation!.requests)[0].status ===
         (reject ? "rejected" : "approved"),
     );
-    assert(f.updates.at(-1)?.blocks.length === 0);
+    assert(f.updates.at(-1)?.blocks.every((block) => block.type !== "actions"));
   }
 });
 
@@ -295,7 +299,7 @@ Deno.test("completion performed outside approval controls closes an obsolete pen
   assert(
     Object.values((await f.latest()).participation!.requests)[0].status === "cancelled",
   );
-  assert(f.updates.at(-1)?.blocks.length === 0);
+  assert(f.updates.at(-1)?.blocks.every((block) => block.type !== "actions"));
 });
 
 Deno.test("failed conversation-context bookkeeping retries without resending a delivered invitation", async () => {

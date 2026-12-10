@@ -5,7 +5,13 @@ import { SlackDmContexts } from "./dm_context.ts";
 import { DefineDatastore, Schema } from "deno-slack-sdk/mod.ts";
 import { canAccessTask, canManageTask, isPublicTask } from "../tasks/access.ts";
 import type { Task, TaskAccess } from "../tasks/models.ts";
-import { formatTask, separatedSections, splitTaskReply, taskTitle } from "./messages.ts";
+import {
+  formatTask,
+  replyBlocks,
+  separatedSections,
+  splitTaskReply,
+  taskTitle,
+} from "./messages.ts";
 import type { SlackAPIClient } from "deno-slack-api/types.ts";
 import { taskAccessLoader } from "./access_context.ts";
 import {
@@ -354,12 +360,17 @@ export class SlackTaskDisplays implements TaskDisplays {
         const text = row.combined
           ? "This task list has changed. Send ls again for current task cards."
           : parts[row.part as number];
+        const deletionText = maySeeIdentity
+          ? `${taskTitle(task)}\n\n🗑️ Deleted${
+            task.deletedBy ? ` by <@${task.deletedBy}>` : ""
+          }.`
+          : `🗑️ Task deleted${task.deletedBy ? ` by <@${task.deletedBy}>` : ""}.`;
         const result = text
           ? await this.client.chat.update({
             channel: row.channel_id,
             ts: row.message_ts,
             text,
-            blocks: [],
+            blocks: separatedSections(text),
             unfurl_links: false,
             unfurl_media: false,
           })
@@ -367,12 +378,14 @@ export class SlackTaskDisplays implements TaskDisplays {
           ? await this.client.chat.update({
             channel: row.channel_id,
             ts: row.message_ts,
-            text: maySeeIdentity
-              ? `${taskTitle(task)}\n\n🗑️ Deleted${
-                task.deletedBy ? ` by <@${task.deletedBy}>` : ""
-              }.`
-              : `🗑️ Task deleted${task.deletedBy ? ` by <@${task.deletedBy}>` : ""}.`,
-            blocks: [],
+            text: deletionText,
+            blocks: replyBlocks(
+              deletionText,
+              row.channel_id,
+              row.thread_ts !== row.message_ts
+                ? row.thread_ts as string | undefined
+                : undefined,
+            ),
             unfurl_links: false,
             unfurl_media: false,
           })
@@ -385,7 +398,18 @@ export class SlackTaskDisplays implements TaskDisplays {
           "message_not_modified",
           ...(row.legacy ? ["cant_update_message", "cant_delete_message"] : []),
         ];
-        if (!result.ok && !ignored.includes(result.error ?? "")) failed++;
+        if (!result.ok && !ignored.includes(result.error ?? "")) {
+          failed++;
+          console.warn(
+            JSON.stringify({
+              event: "task_display_update_failed",
+              taskId: task.id,
+              error: result.error ?? "unknown_error",
+              channel: row.channel_id,
+              messageTs: row.message_ts,
+            }),
+          );
+        }
         if (result.ok && row.legacy && !row.combined && visible && text) {
           await this.track(
             task.id,
@@ -407,13 +431,14 @@ export class SlackTaskDisplays implements TaskDisplays {
           const access = await loadAccess(invitation.recipientId, batch.workspaceId)
             .catch(() => undefined);
           const visible = !!access && canAccessTask({ ...task, deleted: false }, access);
+          const text = `${visible ? taskTitle(task) : "Task"}\n\n🗑️ Deleted${
+            task.deletedBy ? ` by <@${task.deletedBy}>` : ""
+          }.`;
           const removed = await this.client.chat.update({
             channel: invitation.channelId!,
             ts: invitation.messageTs!,
-            text: `${visible ? taskTitle(task) : "Task"}\n\n🗑️ Deleted${
-              task.deletedBy ? ` by <@${task.deletedBy}>` : ""
-            }.`,
-            blocks: [],
+            text,
+            blocks: replyBlocks(text, invitation.channelId!),
             unfurl_links: false,
             unfurl_media: false,
           });
@@ -454,7 +479,7 @@ export class SlackTaskDisplays implements TaskDisplays {
             channel: invitation.channelId!,
             ts: invitation.messageTs!,
             text,
-            blocks: [],
+            blocks: replyBlocks(text, invitation.channelId!),
             unfurl_links: false,
             unfurl_media: false,
           });
@@ -569,6 +594,11 @@ export class SlackTaskDisplays implements TaskDisplays {
             ) continue;
             const response = task.assignmentResponses?.[user]?.status;
             const collaboration = task.participation?.collaborators[user]?.status;
+            const accepted = response === "accepted" || collaboration === "accepted";
+            if (
+              !task.deleted && user !== task.createdBy && !accepted &&
+              !notice.accessGrantedTo?.includes(user)
+            ) continue;
             const involved = user === task.createdBy ||
               canManageTask({ ...task, deleted: false }, access) ||
               task.assignees.some((id) =>
@@ -640,7 +670,7 @@ export class SlackTaskDisplays implements TaskDisplays {
               channel: saved.item.channel_id,
               ts: saved.item.message_ts,
               text: noticeText,
-              blocks: [],
+              blocks: replyBlocks(noticeText, saved.item.channel_id),
               unfurl_links: false,
               unfurl_media: false,
             });
@@ -665,7 +695,11 @@ export class SlackTaskDisplays implements TaskDisplays {
             channel: destination.channel,
             ...(destination.thread ? { thread_ts: destination.thread } : {}),
             text: noticeText,
-            blocks: separatedSections(noticeText),
+            blocks: replyBlocks(
+              noticeText,
+              destination.channel,
+              destination.thread || undefined,
+            ),
             client_msg_id: clientId,
             unfurl_links: false,
             unfurl_media: false,

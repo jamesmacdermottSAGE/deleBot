@@ -24,6 +24,7 @@ import {
 } from "./assignment_state.ts";
 import { AssignmentTreeError } from "./assignment_tree.ts";
 import { withKeyLock } from "./mutation.ts";
+import { deletedTask } from "./lifecycle.ts";
 
 export interface TaskContext {
   channelId: string;
@@ -68,6 +69,12 @@ function validate(input: TaskInput) {
   }
   if (input.description.length > 2000) {
     throw new TaskCommandError("Keep the description to 2,000 characters or fewer.");
+  }
+  if (
+    input.phase !== undefined &&
+    (typeof input.phase !== "string" || input.phase.length > 200)
+  ) {
+    throw new TaskCommandError("Keep the phase to 200 characters or fewer.");
   }
   if (
     input.links.length > 10 ||
@@ -175,6 +182,7 @@ async function createTaskUnlocked(
     githubLinks: [...new Set(draft.githubLinks ?? [])],
     assignees: [...new Set(draft.assignees ?? [])],
     description: draft.description ?? "",
+    phase: draft.completed ? "Complete" : draft.phase ?? "",
     dueDate: draft.dueDate ?? null,
     priority: draft.priority ?? null,
     completed: draft.completed ?? false,
@@ -346,6 +354,7 @@ export async function updateTaskUnlocked(
     githubLinks: [],
     assignees: [],
     description: "",
+    phase: "",
     priority: null,
     dueDate: null,
     completed: false,
@@ -403,6 +412,7 @@ export async function updateTaskUnlocked(
     priority: patch.priority ?? task.priority,
     dueDate: patch.dueDate === undefined ? task.dueDate : patch.dueDate,
     completed: patch.completed ?? task.completed,
+    phase: patch.phase ?? task.phase ?? "",
     ...(patch.viewPerms === undefined
       ? {}
       : { viewPerms: [...new Set(patch.viewPerms)] }),
@@ -445,6 +455,11 @@ export async function updateTaskUnlocked(
   if (next.editPerms !== undefined) next.editPerms = [...new Set(next.editPerms)];
   if (patch.matchPerms) next.editPerms = effectiveTaskViewPerms(next);
   next.status = next.completed ? "completed" : "open";
+  if (next.completed) next.phase = "Complete";
+  else if (
+    changesCompletion && task.completed && task.phase === "Complete" &&
+    patch.phase === undefined && replacements.phase === undefined
+  ) next.phase = "";
   const assignmentChanged = patch.assignees !== undefined ||
     replacements.assignees !== undefined || clears.has("assignees");
   if (assignmentChanged) {
@@ -517,11 +532,13 @@ async function deleteTaskUnlocked(
   context: TaskContext,
   repository: TaskRepository,
   access: TaskAccess,
-): Promise<void> {
+): Promise<Task> {
   if (context.userId !== access.userId || !canManageTask(task, access)) {
     throw new TaskAccessError("You need view and edit permission to delete this task.");
   }
-  await repository.delete({ ...task, deletedBy: context.userId });
+  const next = deletedTask(task, context.userId);
+  await repository.delete(next);
+  return next;
 }
 
 export type AssignmentDecision = {
@@ -720,7 +737,7 @@ export async function deleteTask(
   context: TaskContext,
   repository: TaskRepository,
   access: TaskAccess,
-): Promise<void> {
+): Promise<Task> {
   return await freshTaskMutation(
     task,
     repository,

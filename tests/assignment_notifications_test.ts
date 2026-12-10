@@ -579,7 +579,10 @@ Deno.test("reassignment replaces the old owner's invitation with a distinct resp
   );
   await notifyTaskAssignments(reassigned.task, "TWORKSPACE", f.client, f.store, delivery);
   const original = updates.filter((update) => update.channel === "DUALICE").at(-1)!;
-  assert(original.text.includes("Assignment changed") && original.blocks.length === 0);
+  assert(
+    original.text.includes("Assignment changed") &&
+      original.blocks.every((block) => block.type !== "actions"),
+  );
   assert(f.posts.filter((post) => post.channel === "DUALICE").length === 1);
   assert(f.posts.filter((post) => post.channel === "DUBOB").length === 1);
 });

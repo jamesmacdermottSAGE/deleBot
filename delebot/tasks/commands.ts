@@ -6,6 +6,7 @@ export interface TaskSet {
   name?: string;
   assignees?: string[];
   description?: string;
+  phase?: string;
   priority?: Priority | null;
   dueDate?: string | null;
   links?: string[];
@@ -19,6 +20,7 @@ export type ClearField = Exclude<keyof TaskSet, "name">;
 export interface TaskPatch {
   assignees?: string[];
   description?: string;
+  phase?: string;
   priority?: Priority;
   dueDate?: string | null;
   links?: string[];
@@ -39,7 +41,7 @@ export interface TaskPatch {
 export const TASK_CREATE_USAGE = [
   "Use print in a task's thread to reprint its latest details, or 123 print elsewhere. Thread edits use short confirmations and update existing cards automatically.",
   "💬 *Create:* `task Name` in your DM with DeleBot; no bot mention needed. In a channel, start with @DeleBot. A name is required; other fields are optional and tasks start unassigned. Example: `task Review PRs assign @person @team p 1 due 6/11/26`.",
-  "*Fields:* `assign @person @team`, `desc text`, `p 1` (highest) through `p 5`, `due 6/11/26` (day/month/year) relative phrases such as `due tomorrow` / `due 3 days`, or custom text, `link https://…`, `jira https://…`, `github https://…`, and `access @person @team` or `access all`.",
+  "*Fields:* `assign @person @team`, `desc text`, `phase In testing`, `p 1` (highest) through `p 5`, `due 6/11/26` (day/month/year) relative phrases such as `due tomorrow` / `due 3 days`, or custom text, `link https://…`, `jira https://…`, `git https://…` (or `github https://…`), and `access @person @team` or `access all`. Edit keywords ignore case. Completion automatically sets Phase to Complete.",
   "*Assignments:* `assign @person @team` adds assignees, `assign me` (or `assign -`) assigns yourself and accepts automatically; assigning your own team stays pending, and `assign all` replaces specific assignees with everyone. Select people from Slack's @ menu; type `teams` to find team handles you can type directly. Assigning a team sends each current member who can view the task an invitation DM; overlapping recipients receive one invitation per assignment event. Assigning all does not send invitations to everyone.",
   "*Respond and delegate:* reply with `accept`, `reject`, `delegate @person @team`, or use the Accept / Reject / Delegate buttons. A number also works, e.g. `123 accept`. Assignment status: ⏳ pending, ✅ accepted, ❌ rejected, ↪️ delegated. Delegation changes only your branch; siblings stay pending. A squad snapshots its members when invited and returns only after every member's branch rejects. Returns unwind one delegator at a time; the creator receives a distinct return message with Accept / Delete / Delegate choices. One acceptance selects an owner within that invitation round and closes its competing invitations. Adding recipients later retains accepted owners. Other people cannot claim an owned task. Access holders can reassign it; only the owner can delegate its branch further.",
   "Links, Jira links and GitHub links are separate fields. Repeat a field to add links. `edit jira https://…` replaces that field; `delete jira github` clears those fields.",
@@ -47,10 +49,11 @@ export const TASK_CREATE_USAGE = [
   "*Clear:* `delete due p desc` clears only those fields. `delete` alone deletes the task. A task must keep its name.",
   "*Delegate dialog:* select people and teams from the pickers; at least one recipient is required (up to 20). The optional note is sent with their invitations and omitted when blank.",
   "*Space:* `space` (or `clear`) prints a large visual separator in your DM.",
-  "*Block and request fields:* `block p due desc` restricts those fields to Access holders; `unblock p` removes a restriction. `requests link due` sets fields to request-only. Edits from users without Access send a proposal for Access holders to approve or reject. `remove requests link` removes that restriction. Blocked fields stay visible.",
+  "*Block and request fields:* `block p due desc` restricts those fields to Access holders; `unblock p` removes a restriction. `requests link due` sets fields to request-only. Edits from users without Access send a proposal for Access holders to approve or reject. `remove requests link` removes that restriction; `remove requests` removes all request-only restrictions. Blocked fields stay visible. Restriction changes are confirmed only to their editor.",
   "*Complete:* `complete` completes a task. `incomplete` (or `reopen`) requests reopening it when you lack Access. Reply in the task's thread or specify its number, e.g. `123 complete`. Bare complete also works after selecting a single task; if several tasks were shown, use a thread or number. Numbers are automatic and non-consecutive.",
   "*Access:* `access me` adds yourself; `edit access me` replaces Access with yourself. `access @person @team` adds people allowed to complete or delete the task; `edit access @person` replaces that policy. Access starts with the creator only. Use `access all` for everyone. The creator, accepted assignee, accepted collaborators, and anyone with Access can edit task details. Access changes additionally require being the creator or a current Access holder. A viewer without Access using complete, incomplete, or delete sends a request to access holders; they approve/decline using its buttons, or `approve complete`, `approve incomplete`, `approve delete`, or the matching `deny` command in the task thread. Add an optional explanation, e.g. `deny reopen More testing is needed`. `viewPerms` separately controls visibility; assignments never grant private viewing permission.",
   "*Collaborate:* the accepted owner can use `collab @person` to send a separate collaboration invitation. Recipients use its buttons or `collab accept` / `collab reject` in the task thread. `ls collab` lists accepted collaborations; collaborators are not assignees.",
+  "*Withdraw requests:* `close` withdraws all your open completion, reopening, deletion, field-change and collaboration requests across tasks you can view. It removes pending request messages from recipients and updates your confirmations. Accepted collaborations and task assignments are kept. Bots cannot receive assignments or delegation.",
   "*List:* `ls me` includes your direct and current team assignments; `ls @person` shows direct assignments and `ls @team` shows team assignments. Each task arrives as a separate DM message. Reply to its thread to update it. Run `ls ?` for all filters or `?` for a brief introduction.",
   "Quote names and descriptions containing field words. In a new task use fields directly instead of edit. New assignees who can access the task receive an invitation DM. Temporary development reset: `delete all` clears every saved task and assignment record.",
   "*Flow notation:* `*` blocks a field, `**` marks a request-only field, and `||` separates task trees that remain related.",
@@ -72,6 +75,7 @@ export type TaskCommand =
   }
   | { kind: "print"; number?: number }
   | { kind: "reset" }
+  | { kind: "close" }
   | { kind: "space" }
   | { kind: "collaborate"; number?: number; users: string[] }
   | { kind: "collaboration-response"; number?: number; accept: boolean; note?: string }
@@ -186,6 +190,7 @@ interface Token {
 type Field =
   | "assign"
   | "describe"
+  | "phase"
   | "priority"
   | "due"
   | "jiraLinks"
@@ -296,11 +301,12 @@ function operationAt(
   }
   if (["p", "priority", "urgency"].includes(word)) return { field: "priority", size: 1 };
   if (word === "due") return { field: "due", size: 1 };
+  if (word === "phase") return { field: "phase", size: 1 };
   if (["link", "links"].includes(word)) return { field: "link", size: 1 };
   if (["jira", "jiralink", "jiralinks"].includes(word)) {
     return { field: "jiraLinks", size: 1 };
   }
-  if (["github", "githublink", "githublinks"].includes(word)) {
+  if (["git", "github", "githublink", "githublinks"].includes(word)) {
     return { field: "githubLinks", size: 1 };
   }
   if (["complete", "done"].includes(word)) return { field: "done", size: 1 };
@@ -332,7 +338,7 @@ function textOf(tokens: Token[]): string {
   return tokens.map((token) => token.value).join(" ").trim();
 }
 
-function parseLinks(tokens: Token[]): string[] | undefined {
+function parseLinks(tokens: Token[], allowBareDomain = false): string[] | undefined {
   if (!tokens.length) return undefined;
   const links: string[] = [];
   for (let index = 0; index < tokens.length; index++) {
@@ -347,6 +353,10 @@ function parseLinks(tokens: Token[]): string[] | undefined {
       token = token.slice(0, -1);
     }
     token = token.replaceAll("&amp;", "&");
+    if (
+      allowBareDomain &&
+      /^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#][^\s<>]*)?$/i.test(token)
+    ) token = `https://${token}`;
     if (/[\s<>]/.test(token) || token.length > 1000) return undefined;
     try {
       const url = new URL(token);
@@ -399,6 +409,7 @@ function parsePatch(tokens: Token[], start: number): TaskPatch | string {
     const keys: Partial<Record<Field, keyof TaskSet>> = {
       assign: "assignees",
       describe: "description",
+      phase: "phase",
       priority: "priority",
       due: "dueDate",
       link: "links",
@@ -417,6 +428,13 @@ function parsePatch(tokens: Token[], start: number): TaskPatch | string {
     }
     const target: TaskSet = replacing && key ? patch.set ??= {} : patch;
     switch (operation.field) {
+      case "phase": {
+        if (!value || value.length > 200) {
+          return "Use a phase of 1–200 characters, e.g. phase In testing.";
+        }
+        target.phase = value;
+        break;
+      }
       case "assign": {
         const people = /^me$/i.test(value) ? [] : parseAssignees(value);
         if (!people) {
@@ -477,7 +495,7 @@ function parsePatch(tokens: Token[], start: number): TaskPatch | string {
       case "jiraLinks":
       case "githubLinks":
       case "link": {
-        const links = parseLinks(values);
+        const links = parseLinks(values, operation.field === "githubLinks");
         if (!links) {
           return "After link, include one or more valid http:// or https:// URLs, each at most 1,000 characters.";
         }
@@ -561,6 +579,7 @@ function parseClearFields(tokens: Token[]): TaskPatch | string {
     describe: "description",
     descibe: "description",
     description: "description",
+    phase: "phase",
     desc: "description",
     p: "priority",
     priority: "priority",
@@ -570,6 +589,7 @@ function parseClearFields(tokens: Token[]): TaskPatch | string {
     links: "links",
     jira: "jiraLinks",
     jiralinks: "jiraLinks",
+    git: "githubLinks",
     github: "githubLinks",
     githublinks: "githubLinks",
     access: "editPerms",
@@ -772,6 +792,7 @@ export function parseTaskCommand(text: string): TaskCommand {
     .replace(/^\((\d+)\)(?=\s|$)/, "$1");
   if (command === "?") return { kind: "help", topic: "general" };
   if (/^(space|clear)$/i.test(command)) return { kind: "space" };
+  if (/^close$/i.test(command)) return { kind: "close" };
   if (/^ls\s+collab$/i.test(command)) {
     return { kind: "list", query: { kind: "collaborator" } };
   }
@@ -829,9 +850,10 @@ export function parseTaskCommand(text: string): TaskCommand {
     };
   }
   if (/^delete\s+all$/i.test(command)) return { kind: "reset" };
-  const fieldRequest = /^(?:(\d+)\s+)?(requests|remove requests)\s+([\s\S]+)$/i.exec(
-    command,
-  );
+  const fieldRequest = /^(?:(\d+)\s+)?(requests|remove\s+requests)(?:\s+([\s\S]+))?$/i
+    .exec(
+      command,
+    );
   if (fieldRequest) {
     const number = fieldRequest[1] ? numberValue(fieldRequest[1]) : undefined;
     if (fieldRequest[1] && !number) return invalid("Use a valid task number.");
@@ -843,6 +865,7 @@ export function parseTaskCommand(text: string): TaskCommand {
       desc: "description",
       describe: "description",
       description: "description",
+      phase: "phase",
       p: "priority",
       priority: "priority",
       due: "dueDate",
@@ -851,6 +874,7 @@ export function parseTaskCommand(text: string): TaskCommand {
       links: "links",
       jira: "jiraLinks",
       jiralinks: "jiraLinks",
+      git: "githubLinks",
       github: "githubLinks",
       githublinks: "githubLinks",
       complete: "completed",
@@ -859,9 +883,12 @@ export function parseTaskCommand(text: string): TaskCommand {
       access: "editPerms",
       editperms: "editPerms",
     };
-    const words = fieldRequest[3].trim().split(/[\s,]+/);
-    const fields = words.map((word) => aliases[word.toLowerCase()]);
-    if (!words.length || fields.some((field) => !field)) {
+    const removing = /^remove\s+requests$/i.test(fieldRequest[2]);
+    const words = (fieldRequest[3] ?? "").trim().split(/[\s,]+/).filter(Boolean);
+    const fields = removing && !words.length
+      ? [...TASK_FIELDS]
+      : words.map((word) => aliases[word.toLowerCase()]);
+    if (!fields.length || fields.some((field) => !field)) {
       return invalid("Choose fields to request, e.g. requests link due.");
     }
     return {
@@ -869,9 +896,7 @@ export function parseTaskCommand(text: string): TaskCommand {
       ...(number ? { number } : {}),
       patch: {
         [
-          fieldRequest[2].toLowerCase() === "requests"
-            ? "requestFields"
-            : "unrequestFields"
+          !removing ? "requestFields" : "unrequestFields"
         ]: [...new Set(fields as TaskField[])],
       },
     };
@@ -889,6 +914,7 @@ export function parseTaskCommand(text: string): TaskCommand {
       due: "dueDate",
       link: "links",
       jira: "jiraLinks",
+      git: "githubLinks",
       github: "githubLinks",
       complete: "completed",
       incomplete: "completed",

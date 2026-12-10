@@ -13,6 +13,7 @@
   - [Bug Set 5](#bug-set-5)
   - [Bug Set 6](#bug-set-6)
   - [Bug Set 7](#bug-set-7)
+  - [Bug Set 8](#bug-set-8)
 
 ## Key
 
@@ -315,12 +316,15 @@
 ## Bug Set 7
 
 - Add keyword close  to close all open requests, ie `x -> y+`, `y ^^(delete)`, y close  the deletion request will be withdrawn and message to x  regarding the request will be deleted. Also close definition as closes all open requests, ie completion/deletion
+
   sd0ce7evgx09_user  [1:48 PM]
 
 - (Note to self) Formulate a consistent and solid response formatting system for bot messages and updates
+
   sd0ce7evgx09_user  [9:29 AM]
 
 - delete all is not working and failing
+
   [9:30 AM]
 
 - delete on a task is giving
@@ -352,9 +356,11 @@
   [9:31 AM]
 
 - delete all should bypass access rights as it is a dev command that will be removed in release
+
   [9:34 AM]
 
 - `x -> y = t` Assignees updated. Amended by @sd0ce7evgx09_user. for y despite not even accepting the task. y shouldnt get updates on t until accepted
+
   image.png sd0ce7evgx09_user  [9:45 AM]
 
 -  can we fix the thing causing this message :
@@ -399,9 +405,11 @@
   ```
 
 - (From bs5) - delete all and delete responses should ensure all open requests are closes and updated. `x -> y | x^(delete)` , y’s ability to accept/reject request remains open when that message should be deleted
+
   [9:48 AM]
 
 - ls is currently printing not the whole task, showing buttom show more/show less, ensure full message is always printed with no option to collapse/expand
+
   sd0ce7evgx09_user  [9:56 AM]
 
 - x,y should not receive notifications ie
@@ -462,6 +470,7 @@
   [10:26 AM]
 
 -  Add field phase, purpose of this is to describe the current phase of development ie to do, in testing etc, if task is marked as complete, phase will be automatically be set as complete
+
   sd0ce7evgx09_user  [10:32 AM]
 
 - Add keyword git ie `x(t)`, `x^(git = github.com)`  , enabling users to link the github page via command git rather than typing github. Still allow users to use github though. All edit field commands should be case insensitive
@@ -471,3 +480,112 @@
   ```text
   Your response was saved, but some assignment messages could not be delivered or updated. Retry this response, or update the task to retry delivery.
   ```
+
+## Bug Set 8
+
+- delete all is still erroring
+
+  ```text
+  2026-12-10 13:23:00 [info] [Datastore:task_displays] (Trace=Tr0CS5Q3DWAU) Datastore query succeeded with '{"expression":"#channel = :channel","expression_attributes":{"#channel":"channel_id"},"expression_values":{":channel":"D0CE9CA5MV3"},"limit":100,"cursor":"eyJfX2NWaVhnOTJ4Ym5fXyI6eyJTIjoidXBkYXRlOkQwQ0oyODVFUkNKOjE3OTY4OTU3NDcuNDQ3NzU5OkQwQ0U5Q0E1TVYzOjE3OTY4OTU3NjAuMzg2NjQ5OkQwQ0oyODVFUkNKOjE3OTY4OTU3NDcuNDQ3NzU5OlUwQ0hMSzFLNUw3In19"}'
+  2026-12-10 13:23:01 [info] [Datastore:task_displays] (Trace=Tr0CS5Q3DWAU) Datastore put succeeded with 'id: update:D0CE9CA5MV3:1796898853.355859:D0CJ285ERCJ:1796898866.702329:D0CE9CA5MV3:1796898853.355859:U0CF00MMZ24'
+  2026-12-10 13:23:01 [info] [Datastore:tasks] (Trace=Tr0CS5Q3DWAU) Datastore get succeeded with 'id: D0CJ285ERCJ:1796131452.529769'
+  2026-12-10 13:23:01 [info] [Datastore:tasks] (Trace=Tr0CS5Q3DWAU) Datastore get succeeded with 'id: D0CJ285ERCJ:1796131452.529769'
+  2026-12-10 13:23:01 [error] [Fn0CE0CG6C0M] (Trace=Tr0CS5Q3DWAU) Function 'Handle a DeleBot task command' (app function) failed
+          event_dispatch_failed
+  2026-12-10 13:23:01 [info] [Datastore:assignment_notifications] (Trace=Tr0CS5Q3DWAU) Datastore query succeeded with '{"expression":"#task = :task","expression_attributes":{"#task":"task_id"},"expression_values":{":task":"D0CJ285ERCJ:1796131452.529769"},"limit":100,"cursor":""}'
+  2026-12-10 13:23:01 [error] [Wf0CE5FQ82CS] (Trace=Tr0CS5Q3DWAU) Workflow step 'Handle a DeleBot task command' failed
+  2026-12-10 13:23:02 [error] [Wf0CE5FQ82CS] (Trace=Tr0CS5Q3DWAU) Workflow 'DeleBot replies' failed
+          Function failed to execute
+  2026-12-10 13:23:02 [error] [Fn0CDQA0AD71] (Trace=Tr0CS5Q3DWAU) Function 'DeleBot replies' (workflow function) failed
+          Function failed to execute
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"tasks.get","error":"token_revoked"}
+  {"event":"slack_call_failed","operation":"dm_context.get","error":"token_revoked"}
+  ```
+
+- Error on task deletion in thread (context: ran after delete all failures)
+
+  ```text
+  sd0ce7evgx09_user  [1:25 PM]
+  delete
+  DeleBot Dev (local)  [1:25 PM]
+  :wastebasket: t Deleted by @sd0ce7evgx09_user.
+  [1:25 PM]
+  :wastebasket: t is deleted. Earlier message cleanup could not finish; retry delete in this thread.
+  (edited)
+  [1:26 PM]
+  ```
+
+- Error on task deletion in thread (context: ran after delete all failures)
+
+  ```text
+  sd0ce7evgx09_user  [1:25 PM]
+  delete
+  DeleBot Dev (local)  [1:25 PM]
+  Slack's datastore request limit prevented this task load. Wait briefly and retry; I have not confirmed the change.
+  (edited)
+  sd0ce7evgx09_user  [1:33 PM]
+  ```
+
+- (from bs7) delete all should bypass access rights as it is a dev command that will be removed in release
+
+  sd0ce7evgx09_user  [1:40 PM]
+
+- `x -> y+ | x^(-> z) = t(z)` , y should receive a message they have been unassigned the task, rather than the usual message : assignmentMessage Assignees updated. Amended by @sd0ce7evgx09_user
+
+  [1:42 PM]
+
+- `x -> y+ | x -> z+` , y  should receive a message that z has been added as a fellow assignee, rather than just the assignee updated message
+
+  sd0ce7evgx09_user  [1:50 PM]
+
+- Add new field Owner that shows who the owners of a task is. An owner will always have access so for `x(t)` they are no longer initially set as having access, instead are an owner. This means a user can have access to edit a task while not being an owner of the task. For `x(t)`, `x^(access = x) = t(access = None)`  as owners do need to be set as having access, hence they will a receive a message like you x is already an owner
+
+  (edited)
+  [1:51 PM]
+
+- `x -> y+ | x^(-> z) = t(z) | x^(f)`  , y is still receiving notifications when t is updated despite no longer being an assignee. Only task owners and assignees should receive notifications
+
+  sd0ce7evgx09_user  [1:56 PM]
+
+- (From bs5) - delete all and delete responses should ensure all open requests are closes and updated. `x -> y | x^(delete)` , y’s ability to accept/reject request remains open when that message should be deleted
+
+  sd0ce7evgx09_user  [2:04 PM]
+
+- `x -> y+ | x**(f1) | y^^(f1)` , x should be able to reject this request with a message similar to completion/deletion
+
+  sd0ce7evgx09_user  [2:09 PM]
+
+- Please only show the changes requested message, ensure duplicate messages and message types dont exist or are outputted
+
+  ```text
+  JamesM2  [2:08 PM]
+  due 3 days
+  [2:08 PM]
+  link x.com
+  DeleBot Dev (local)  [2:08 PM]
+  blockNotify
+
+  :hourglass_flowing_sand: Changes requested: due date.
+  [2:08 PM]
+  :memo: blockNotify Field change requested; awaiting Access approval.
+  [2:12 PM]
+  ```
+
+- Add functionality block all  in a thread that blocks all fields, same with requests all etc
+
+  (edited)
+  [2:14 PM]
+
+- Don't allow user to assign slack security, slack themselves etc, only workspace users

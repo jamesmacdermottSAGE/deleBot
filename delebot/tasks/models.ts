@@ -4,6 +4,7 @@ export const TASK_FIELDS = [
   "name",
   "assignees",
   "description",
+  "phase",
   "priority",
   "dueDate",
   "links",
@@ -26,6 +27,7 @@ export interface TaskInput {
   githubLinks?: string[];
   assignees: string[];
   description: string;
+  phase?: string;
 
   dueDate: string | null;
   priority: Priority | null;

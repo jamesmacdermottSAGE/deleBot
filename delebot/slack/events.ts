@@ -1,5 +1,8 @@
-import { TaskLockTimeoutError } from "../tasks/mutation.ts";
-import { describeTaskChanges } from "./task_changes.ts";
+import { TaskLockTimeoutError, withKeyLock } from "../tasks/mutation.ts";
+import { changesOnlyRestrictions, describeTaskChanges } from "./task_changes.ts";
+import { validateHumanRecipients } from "./recipients.ts";
+import { deliveryFailureText, storageFailureText } from "./errors.ts";
+import { deletedTask } from "../tasks/lifecycle.ts";
 import { delegationEndpoint } from "./delegation_dispatch.ts";
 import {
   assignmentViewClosedHandler,
@@ -13,6 +16,7 @@ import { resetTaskDatabase } from "../tasks/reset.ts";
 import { taskAccessLoader } from "./access_context.ts";
 import { canManageTask, taskReferencedTeamIds } from "../tasks/access.ts";
 import {
+  closeTaskRequests,
   inviteCollaborators,
   rememberCollaborationConfirmation,
   rememberFieldConfirmation,
@@ -47,6 +51,7 @@ async function resolveDmTarget(
   access: TaskAccess,
   conversations?: DmContexts,
   key = "latest",
+  allowDeleted = false,
 ) {
   if (number === undefined && conversations) {
     const personal = await conversations.get(context.channelId, key, context.userId);
@@ -60,7 +65,9 @@ async function resolveDmTarget(
     }
     if (ids.length === 1) {
       const task = await repository.findById(ids[0]);
-      if (!task || !canAccessTask(task, access)) {
+      if (
+        !task || !canAccessTask(allowDeleted ? { ...task, deleted: false } : task, access)
+      ) {
         throw new TaskCommandError(
           "That task is no longer available to you. List your tasks again.",
         );
@@ -79,6 +86,7 @@ import {
   SlackTaskRepository,
   TaskReferenceError,
   type TaskRepository,
+  TaskStorageError,
 } from "../tasks/repository.ts";
 import {
   createTask,
@@ -103,6 +111,7 @@ import {
 import {
   formatTask,
   GREETING,
+  replyBlocks,
   separatedSections,
   splitPrivateReply,
   splitTaskReply,
@@ -189,7 +198,9 @@ export async function handleMessage(
     store: NotificationStore;
     context?: NotificationContext;
   },
-  resetDatabase?: (userId: string) => Promise<{ tasks: number; notifications: number }>,
+  resetDatabase?: (
+    userId: string,
+  ) => Promise<{ tasks: number; notifications: number; pending?: number }>,
   dmContexts?: DmContexts,
   displays?: TaskDisplays,
 ): Promise<MessageResult> {
@@ -283,11 +294,62 @@ export async function handleMessage(
         const result = await resetDatabase(event.user_id);
         shownTaskIds = [];
         replies = [
-          `Deleted ${result.tasks} task records and cleared ${result.notifications} assignment records. Open task cards and requests were updated.`,
+          result.pending
+            ? `Could not finish resetting ${result.pending} task(s). Records were kept for a safe retry. Run delete all again.`
+            : `Deleted ${result.tasks} task records and cleared ${result.notifications} assignment records. Open task cards and requests were updated.`,
         ];
       } catch {
         replies = [
           "The database reset could not be completed. Some records may have been deleted; run delete all again to finish.",
+        ];
+      }
+    }
+  } else if (command.kind === "close") {
+    if (!repository || !teamDirectory || !notifications) {
+      replies = ["Request withdrawal is not configured."];
+    } else {
+      try {
+        const workspace = await resolveWorkspace(client, event.channel_id, sender.user);
+        const snapshot = await teamDirectory.load(
+          event.user_id,
+          workspace,
+          await repository.referencedTeamIds(),
+          true,
+        );
+        let closed = 0, failed = 0;
+        for (const task of await repository.list(snapshot.access)) {
+          if (task.deleted || !task.participation) continue;
+          const result = await closeTaskRequests(
+            task,
+            context,
+            repository,
+            snapshot.access,
+          );
+          closed += result.closed;
+          const delivery = await notifyParticipation(
+            result.task,
+            workspace,
+            notifications.client as ParticipationClient,
+            notifications.context ?? {},
+            repository,
+          );
+          failed += delivery.failed.length;
+        }
+        replies = [
+          closed
+            ? `↩️ Withdrew ${closed} open request${closed === 1 ? "" : "s"}.`
+            : "You have no open requests to withdraw.",
+        ];
+        if (failed) {
+          replies.push(
+            "Some withdrawn request messages could not be removed. They are closed; run close again to retry cleanup.",
+          );
+        }
+      } catch (error) {
+        replies = [
+          error instanceof TaskAccessError || error instanceof TaskCommandError
+            ? error.message
+            : "I couldn't finish withdrawing your requests. Run close again; closed requests stay withdrawn.",
         ];
       }
     }
@@ -468,10 +530,11 @@ export async function handleMessage(
             : isDm
             ? "latest"
             : event.message_ts,
+          true,
         );
         identifiedTask = target;
         shownTaskIds = [target.id];
-        if (!canManageTask(target, access)) {
+        if (!canManageTask({ ...target, deleted: false }, access)) {
           const request = await requestTaskAction(
             target,
             "delete",
@@ -488,10 +551,15 @@ export async function handleMessage(
             ),
           ];
         } else {
-          await deleteTask(target, context, repository, access);
-          changedTask = { ...target, deleted: true, deletedBy: event.user_id };
+          changedTask = target.deleted
+            ? target
+            : await deleteTask(target, context, repository, access);
           privateReply = !isDm && !isPublicTask(target);
-          replies = [`🗑️ ${taskTitle(target)} Deleted by <@${event.user_id}>.`];
+          replies = [
+            `🗑️ ${taskTitle(target)} Deleted by <@${
+              changedTask.deletedBy ?? event.user_id
+            }>.`,
+          ];
           shownTaskIds = [target.id];
           if (notifications) {
             try {
@@ -519,6 +587,7 @@ export async function handleMessage(
         let task;
         let acknowledgement: string;
         if (command.kind === "create") {
+          await validateHumanRecipients(client, command.patch.assignees ?? []);
           const result = await createTask(
             {
               name: command.name,
@@ -552,6 +621,16 @@ export async function handleMessage(
           );
           identifiedTask = target;
           shownTaskIds = [target.id];
+          await validateHumanRecipients(
+            client,
+            command.kind === "update"
+              ? [...command.patch.assignees ?? [], ...command.patch.set?.assignees ?? []]
+              : command.kind === "response"
+              ? command.decision.assignees ?? []
+              : command.kind === "collaborate"
+              ? command.users
+              : [],
+          );
           if (
             command.kind === "update" && !canManageTask(target, access) &&
             (command.patch.completed !== undefined ||
@@ -755,6 +834,8 @@ export async function handleMessage(
           ];
         if (
           command.kind !== "create" &&
+          !(command.kind === "update" && identifiedTask &&
+            changesOnlyRestrictions(identifiedTask, task)) &&
           !acknowledgement.startsWith("Field change requested")
         ) {
           updateNotice = replies[0] +
@@ -790,7 +871,7 @@ export async function handleMessage(
             interactive ||= delivery.interactive;
             if (delivery.failed.length) {
               replies.push(
-                "The task was saved, but some assignment notifications could not be delivered. DeleBot will retry pending notifications when you next update this task.",
+                deliveryFailureText(delivery),
               );
             }
           } catch {
@@ -838,6 +919,8 @@ export async function handleMessage(
           : error instanceof TaskAccessError || error instanceof TaskCommandError ||
               error instanceof TaskLockTimeoutError
           ? error.message
+          : error instanceof TaskStorageError
+          ? storageFailureText(error)
           : command.kind === "list"
           ? "I couldn't load tasks. Please try again shortly."
           : "I couldn't confirm that the changes were saved. Check the task before trying again.",
@@ -912,13 +995,21 @@ export async function handleMessage(
       }
       if (failed) {
         replies.push(
-          "Task saved. Some earlier task messages could not be refreshed; list the task again for its latest state.",
+          changedTask.deleted
+            ? `🗑️ ${
+              taskTitle(changedTask)
+            } is deleted. ${failed} earlier message(s) could not be cleared. Their controls cannot change the task; retry delete in this thread to retry cleanup.`
+            : `Changes saved. ${failed} earlier task message(s) could not be refreshed. Use print for the current task.`,
         );
       }
       deletionNotified = !!changedTask.deleted && !failed;
     } catch {
       replies.push(
-        "Task saved. Earlier task messages could not be refreshed; list the task again for its latest state.",
+        changedTask.deleted
+          ? `🗑️ ${
+            taskTitle(changedTask)
+          } is deleted. Earlier message cleanup could not finish; retry delete in this thread.`
+          : "Changes saved. Earlier message refresh could not finish. Use print for the current task.",
       );
     }
   }
@@ -1080,7 +1171,13 @@ export async function handleMessage(
     let response = await client.chat.postMessage({
       channel: replyChannel,
       text: reply,
-      ...(isDm && command.kind !== "space" ? { blocks: separatedSections(reply) } : {}),
+      ...(command.kind !== "space"
+        ? {
+          blocks: hasTaskCards
+            ? separatedSections(reply)
+            : replyBlocks(reply, replyChannel, replyThread),
+        }
+        : {}),
       ...(replyThread ? { thread_ts: replyThread } : {}),
       unfurl_links: false,
       unfurl_media: false,
@@ -1097,7 +1194,13 @@ export async function handleMessage(
         response = await client.chat.postMessage({
           channel: replyChannel,
           text: reply,
-          ...(command.kind !== "space" ? { blocks: separatedSections(reply) } : {}),
+          ...(command.kind !== "space"
+            ? {
+              blocks: hasTaskCards
+                ? separatedSections(reply)
+                : replyBlocks(reply, replyChannel, replyThread),
+            }
+            : {}),
           ...(replyThread ? { thread_ts: replyThread } : {}),
           unfurl_links: false,
           unfurl_media: false,
@@ -1180,18 +1283,24 @@ export async function handleMessage(
       const current = await rememberCollaborationConfirmation(
         changedTask,
         mutationKey(context),
-        { channelId: replyChannel, messageTs: replyTs, userId: event.user_id },
+        {
+          channelId: replyChannel,
+          messageTs: replyTs,
+          userId: event.user_id,
+          threadTs: replyThread ?? replyTs,
+        },
         repository,
       );
       if (notifications?.client.chat.update) {
+        const text = collaborationStatusText(
+          current,
+          current.participation!.deliveryEvents[mutationKey(context)],
+        );
         await notifications.client.chat.update({
           channel: replyChannel,
           ts: replyTs,
-          text: collaborationStatusText(
-            current,
-            current.participation!.deliveryEvents[mutationKey(context)],
-          ),
-          blocks: [],
+          text,
+          blocks: replyBlocks(text, replyChannel, replyThread),
         });
       }
     }
@@ -1199,7 +1308,12 @@ export async function handleMessage(
       const current = await rememberRequestConfirmation(
         changedTask,
         requestConfirmationId,
-        { channelId: replyChannel, messageTs: replyTs, userId: event.user_id },
+        {
+          channelId: replyChannel,
+          messageTs: replyTs,
+          userId: event.user_id,
+          threadTs: replyThread ?? replyTs,
+        },
         repository,
       );
       const request = current.participation!.requests[requestConfirmationId];
@@ -1208,7 +1322,11 @@ export async function handleMessage(
           channel: replyChannel,
           ts: replyTs,
           text: requestStatusText(current, request),
-          blocks: [],
+          blocks: replyBlocks(
+            requestStatusText(current, request),
+            replyChannel,
+            replyThread,
+          ),
         });
       }
     }
@@ -1217,6 +1335,7 @@ export async function handleMessage(
         channelId: replyChannel,
         messageTs: replyTs,
         userId: event.user_id,
+        threadTs: replyThread ?? replyTs,
       }, repository);
       const request = current.participation!.fieldRequests![fieldConfirmationId];
       if (request.status !== "pending" && notifications?.client.chat.update) {
@@ -1224,7 +1343,11 @@ export async function handleMessage(
           channel: replyChannel,
           ts: replyTs,
           text: fieldRequestStatusText(current, request),
-          blocks: [],
+          blocks: replyBlocks(
+            fieldRequestStatusText(current, request),
+            replyChannel,
+            replyThread,
+          ),
         });
       }
     }
@@ -1446,41 +1569,52 @@ export async function prepareTaskReset(
   notificationContext: NotificationContext,
   displays: TaskDisplays,
 ): Promise<void> {
-  const current = await repository.findById(id);
-  if (!current) return;
-  const deleted = current.deleted
-    ? current
-    : { ...current, deleted: true, deletedBy: userId };
-  if (!current.deleted) await repository.save(deleted);
+  const deleted = await withKeyLock(id, async () => {
+    const current = await repository.findById(id);
+    if (!current) return null;
+    const next = deletedTask(current, current.deletedBy ?? userId);
+    if (JSON.stringify(next) !== JSON.stringify(current)) await repository.save(next);
+    return next;
+  });
+  if (!deleted) return;
+  let failures = 0;
   if (deleted.participation) {
-    const requests = await notifyParticipation(
-      deleted,
-      undefined,
-      client as ParticipationClient,
-      notificationContext,
-      repository,
-    );
-    if (requests.failed.length) {
-      throw new Error("Cannot close all task requests.");
+    try {
+      const requests = await notifyParticipation(
+        deleted,
+        undefined,
+        client as ParticipationClient,
+        notificationContext,
+        repository,
+      );
+      failures += requests.failed.length;
+    } catch {
+      failures++;
     }
   }
-  const assignments = await notifyTaskAssignments(
-    deleted,
-    undefined,
-    client as NotificationClient,
-    notificationStore,
-    notificationContext,
-  );
-  if (assignments.failed.length) {
-    throw new Error("Cannot close all task invitations.");
+  try {
+    const assignments = await notifyTaskAssignments(
+      deleted,
+      undefined,
+      client as NotificationClient,
+      notificationStore,
+      notificationContext,
+    );
+    failures += assignments.failed.length;
+  } catch {
+    failures++;
   }
-  const failedDisplays = await displays.refresh(deleted, {
-    eventKey: `delete-all:${deleted.id}`,
-    text: `${taskTitle(deleted)}\n\n🗑️ Deleted by <@${deleted.deletedBy ?? userId}>.`,
-    sourceChannel: deleted.channelId,
-    sourceThread: deleted.threadTs,
-    directMessage: true,
-    actorId: userId,
-  });
-  if (failedDisplays) throw new Error("Cannot update all task displays.");
+  try {
+    failures += await displays.refresh(deleted, {
+      eventKey: `delete-all:${deleted.id}`,
+      text: `${taskTitle(deleted)}\n\n🗑️ Deleted by <@${deleted.deletedBy ?? userId}>.`,
+      sourceChannel: deleted.channelId,
+      sourceThread: deleted.threadTs,
+      directMessage: true,
+      actorId: userId,
+    });
+  } catch {
+    failures++;
+  }
+  if (failures) throw new Error("Task deleted; some message cleanup needs retrying.");
 }

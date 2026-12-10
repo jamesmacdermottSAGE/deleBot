@@ -1,6 +1,6 @@
 import { delegationEndpoint, dispatchDelegation } from "./delegation_dispatch.ts";
 import { queueMessageAction } from "./action_feedback.ts";
-import { messageSections, taskTitle } from "./messages.ts";
+import { messageSections, replyBlocks, taskTitle } from "./messages.ts";
 import { canAccessTask, canManageTask } from "../tasks/access.ts";
 import type { Task, TaskAccess } from "../tasks/models.ts";
 import { TaskLockTimeoutError, withKeyLock } from "../tasks/mutation.ts";
@@ -102,7 +102,7 @@ function blocks(
   if (
     delivery.kind === "field" &&
     !task.participation?.fieldRequests?.[delivery.reference]?.patch
-  ) return messageSections(text);
+  ) return replyBlocks(text, "D");
   const value = JSON.stringify({
     taskId: task.id,
     eventKey,
@@ -148,6 +148,7 @@ function blocks(
         }],
       ],
     },
+    { type: "divider" },
   ];
 }
 
@@ -173,6 +174,7 @@ function state(
   }
   const request = task.participation?.requests[delivery.reference];
   if (!request) return "cancelled";
+  if (task.deleted && request.status === "pending") return "cancelled";
   return request.status;
 }
 
@@ -182,7 +184,11 @@ export function requestStatusText(task: Task, request: TaskActionRequest): strin
     : request.kind === "incomplete"
     ? "Reopening"
     : "Deletion";
-  const status = request.status === "pending" ? "requested" : `request ${request.status}`;
+  const withdrawn = request.status === "cancelled" &&
+    request.resolvedBy === request.requestedBy && !task.deleted;
+  const status = request.status === "pending"
+    ? "requested"
+    : `request ${withdrawn ? "withdrawn" : request.status}`;
   const emoji = request.status === "approved"
     ? "✅"
     : request.status === "rejected" || request.status === "cancelled"
@@ -199,6 +205,14 @@ export function collaborationStatusText(
   task: Task,
   delivery: ParticipationDelivery,
 ): string {
+  if (
+    delivery.recipients.every((user) =>
+      task.participation?.collaborators[user]?.eventKey === delivery.reference &&
+      task.participation.collaborators[user].status === "cancelled"
+    )
+  ) {
+    return `${taskTitle(task)}\n\n↩️ Collaboration request withdrawn.`;
+  }
   const statuses = delivery.recipients.map((user) => {
     const invitation = task.participation?.collaborators[user];
     const status = invitation?.eventKey === delivery.reference
@@ -224,6 +238,7 @@ export function fieldRequestStatusText(
       name: "name",
       assignees: "assign",
       description: "description",
+      phase: "phase",
       priority: "priority",
       dueDate: "due date",
       links: "links",
@@ -234,11 +249,15 @@ export function fieldRequestStatusText(
       editPerms: "Access",
     })[field]
   ).join(", ");
+  const withdrawn = request.status === "cancelled" &&
+    request.resolvedBy === request.requestedBy && !task.deleted;
   const status = request.status === "pending"
-    ? `requests changes to ${fields}`
+    ? `⏳ Changes requested: *${fields}*`
     : request.status === "approved"
-    ? `field change request for ${fields} was fulfilled`
-    : `field change request for ${fields} was ${request.status}`;
+    ? `✅ Changes approved: *${fields}*`
+    : request.status === "rejected"
+    ? `❌ Changes rejected: *${fields}*`
+    : `↩️ Change request ${withdrawn ? "withdrawn" : "cancelled"}: *${fields}*`;
   return `${taskTitle(task)}\n\n${status}.`;
 }
 
@@ -259,6 +278,7 @@ function textFor(
         name: "name",
         assignees: "assign",
         description: "description",
+        phase: "phase",
         priority: "priority",
         dueDate: "due date",
         links: "links",
@@ -352,13 +372,20 @@ export async function notifyParticipation(
       for (const message of request.confirmations ?? []) {
         try {
           const access = await accessFor(current, message.userId, workspaceId, context);
+          const text = canAccessTask({ ...current, deleted: false }, access)
+            ? fieldRequestStatusText(current, request)
+            : "This task is no longer available.";
           const updated = await client.chat.update({
             channel: message.channelId,
             ts: message.messageTs,
-            text: canAccessTask({ ...current, deleted: false }, access)
-              ? fieldRequestStatusText(current, request)
-              : "This task is no longer available.",
-            blocks: [],
+            text,
+            blocks: replyBlocks(
+              text,
+              message.channelId,
+              message.threadTs === message.messageTs
+                ? undefined
+                : message.threadTs ?? message.messageTs,
+            ),
           });
           if (
             !updated.ok &&
@@ -374,13 +401,20 @@ export async function notifyParticipation(
         try {
           const access = await accessFor(current, message.userId, workspaceId, context);
           const visible = canAccessTask({ ...current, deleted: false }, access);
+          const text = visible
+            ? requestStatusText(current, request)
+            : "This task is no longer available.";
           const updated = await client.chat.update({
             channel: message.channelId,
             ts: message.messageTs,
-            text: visible
-              ? requestStatusText(current, request)
-              : "This task is no longer available.",
-            blocks: [],
+            text,
+            blocks: replyBlocks(
+              text,
+              message.channelId,
+              message.threadTs === message.messageTs
+                ? undefined
+                : message.threadTs ?? message.messageTs,
+            ),
           });
           if (
             !updated.ok &&
@@ -401,13 +435,20 @@ export async function notifyParticipation(
       for (const message of delivery.confirmations ?? []) {
         try {
           const access = await accessFor(current, message.userId, workspace, context);
+          const text = canAccessTask(current, access)
+            ? collaborationStatusText(current, delivery)
+            : "This task is no longer available.";
           const updated = await client.chat.update({
             channel: message.channelId,
             ts: message.messageTs,
-            text: canAccessTask(current, access)
-              ? collaborationStatusText(current, delivery)
-              : "This task is no longer available.",
-            blocks: [],
+            text,
+            blocks: replyBlocks(
+              text,
+              message.channelId,
+              message.threadTs === message.messageTs
+                ? undefined
+                : message.threadTs ?? message.messageTs,
+            ),
           });
           if (
             !updated.ok &&
@@ -458,7 +499,7 @@ export async function notifyParticipation(
         }
       }
       for (const [userId, binding] of Object.entries(delivery.deliveries)) {
-        if (!binding.messageTs || !binding.channelId) continue;
+        if (!binding.messageTs || !binding.channelId || binding.messageRemoved) continue;
         try {
           const access = await accessFor(current, userId, workspace, context);
           let nextStatus = state(current, eventKey, delivery, userId);
@@ -493,6 +534,34 @@ export async function notifyParticipation(
           }
           const previousStatus = binding.status;
           binding.status = nextStatus;
+          const withdrawn = !current.deleted &&
+            (delivery.kind === "collaboration"
+              ? current.participation.collaborators[userId]?.status === "cancelled" &&
+                current.participation.collaborators[userId].eventKey === eventKey
+              : delivery.kind === "field"
+              ? current.participation.fieldRequests?.[delivery.reference]?.status ===
+                  "cancelled" &&
+                current.participation.fieldRequests[delivery.reference].resolvedBy ===
+                  current.participation.fieldRequests[delivery.reference].requestedBy
+              : request?.status === "cancelled" &&
+                request.resolvedBy === request.requestedBy);
+          if (
+            (withdrawn || (current.deleted && nextStatus === "cancelled")) &&
+            client.chat.delete
+          ) {
+            const removed = await client.chat.delete({
+              channel: binding.channelId,
+              ts: binding.messageTs,
+            });
+            if (!removed.ok && removed.error !== "message_not_found") {
+              failed.add(userId);
+              binding.status = previousStatus;
+              continue;
+            }
+            binding.messageRemoved = true;
+            await repository.save(current);
+            continue;
+          }
           const visible = canAccessTask({ ...current, deleted: false }, access);
           const text = !visible
             ? "This task is no longer available."
@@ -520,7 +589,7 @@ export async function notifyParticipation(
             channel: binding.channelId,
             ts: binding.messageTs,
             text,
-            blocks: [],
+            blocks: replyBlocks(text, binding.channelId),
           });
           if (
             !updated.ok &&
@@ -609,7 +678,7 @@ export async function notifyParticipation(
                   (delivery.kind !== "field" ||
                     !!current.participation.fieldRequests?.[delivery.reference]?.patch)
                 ? { blocks: blocks(current, eventKey, userId, binding, delivery, text) }
-                : {}),
+                : { blocks: replyBlocks(text, dm.channel.id) }),
               client_msg_id: binding.id,
             } as Parameters<ParticipationClient["chat"]["postMessage"]>[0],
           );

@@ -1,4 +1,4 @@
-import { formatTask, messageSections } from "./messages.ts";
+import { formatTask, messageSections, replyBlocks } from "./messages.ts";
 import { retrySlack } from "./retry.ts";
 import { DefineDatastore, Schema } from "deno-slack-sdk/mod.ts";
 import type { SlackAPIClient } from "deno-slack-api/types.ts";
@@ -27,6 +27,7 @@ export type NotificationTask =
       | "assignmentEventNodes"
       | "completed"
       | "description"
+      | "phase"
       | "dueDate"
       | "priority"
       | "links"
@@ -50,6 +51,7 @@ export type MessageBlocks = NonNullable<
   Parameters<SlackAPIClient["chat"]["postMessage"]>[0]["blocks"]
 >;
 export interface NotificationContext {
+  reportFailure?: (operation: string, code: string, target: string) => void;
   prepareInteractivity?: () => Promise<void>;
   loadTask?: (taskId: string) => Promise<Task | null>;
   rememberTask?: (
@@ -68,6 +70,7 @@ export interface NotificationContext {
 export interface NotificationResult {
   failed: string[];
   interactive: boolean;
+  issues?: Array<{ operation: string; code: string; target: string }>;
 }
 
 export interface AssignmentInvitation {
@@ -414,13 +417,26 @@ export function assignmentAcceptedBy(
 async function updateInvitation(
   client: NotificationClient,
   args: Parameters<NonNullable<NotificationClient["chat"]["update"]>>[0],
+  context: NotificationContext,
+  target: string,
 ) {
-  return await retrySlack("assignment.update", async () => {
-    const result = await client.chat.update!(args);
+  const result = await retrySlack("assignment.update", async () => {
+    const result = await client.chat.update!({
+      ...args,
+      blocks: args.blocks.length ? args.blocks : replyBlocks(args.text, args.channel),
+    });
     return ["message_not_found", "message_not_modified"].includes(result.error ?? "")
       ? { ...result, ok: true }
       : result;
   });
+  if (!result.ok) {
+    context.reportFailure?.(
+      "update assignment message",
+      result.error ?? "unknown_error",
+      target,
+    );
+  }
+  return result;
 }
 
 async function reconcileInvitations(
@@ -450,12 +466,17 @@ async function reconcileInvitations(
           visible ? `*${escape(task.name)}*` : "Task"
         }\n\n❌ You rejected this task.`;
         if (invitation.rejectionNotified && invitation.rejectionText === text) continue;
-        const updated = await updateInvitation(client, {
-          channel: invitation.channelId,
-          ts: invitation.messageTs,
-          text,
-          blocks: [],
-        });
+        const updated = await updateInvitation(
+          client,
+          {
+            channel: invitation.channelId,
+            ts: invitation.messageTs,
+            text,
+            blocks: [],
+          },
+          context,
+          invitation.recipientId,
+        );
         if (
           !updated.ok &&
           !["message_not_found", "message_not_modified"].includes(updated.error ?? "")
@@ -477,12 +498,19 @@ async function reconcileInvitations(
           : { userId: invitation.recipientId, teamIds: [] };
         if (canViewTask(task as Task, access)) {
           if (!invitation.completionNotified) {
-            const result = await updateInvitation(client, {
-              channel: invitation.channelId,
-              ts: invitation.messageTs,
-              text: `*${escape(task.name)}*\n\n✅ Completed. This invitation is closed.`,
-              blocks: [],
-            });
+            const result = await updateInvitation(
+              client,
+              {
+                channel: invitation.channelId,
+                ts: invitation.messageTs,
+                text: `*${
+                  escape(task.name)
+                }*\n\n✅ Completed. This invitation is closed.`,
+                blocks: [],
+              },
+              context,
+              invitation.recipientId,
+            );
             if (
               !result.ok &&
               !["message_not_found", "message_not_modified"].includes(result.error ?? "")
@@ -519,16 +547,21 @@ async function reconcileInvitations(
         ) {
           const acceptedBy = assignmentAcceptedBy(task, batch, invitation.recipientId)!;
           if (invitation.closedBy !== acceptedBy) {
-            const result = await updateInvitation(client, {
-              channel: invitation.channelId,
-              ts: invitation.messageTs,
-              text: `*${escape(task.name)}*\n\n✅ Accepted by <@${acceptedBy}>. ${
-                invitation.recipientId === acceptedBy
-                  ? "You own this task."
-                  : "This invitation is closed."
-              }`,
-              blocks: [],
-            });
+            const result = await updateInvitation(
+              client,
+              {
+                channel: invitation.channelId,
+                ts: invitation.messageTs,
+                text: `*${escape(task.name)}*\n\n✅ Accepted by <@${acceptedBy}>. ${
+                  invitation.recipientId === acceptedBy
+                    ? "You own this task."
+                    : "This invitation is closed."
+                }`,
+                blocks: [],
+              },
+              context,
+              invitation.recipientId,
+            );
             if (
               !result.ok &&
               !["message_not_found", "message_not_modified"].includes(result.error ?? "")
@@ -565,12 +598,17 @@ async function reconcileInvitations(
           const text = `*${
             escape(task.name)
           }*\n\n↪️ Assignment changed. This invitation has been replaced; no further response is needed here.`;
-          const result = await updateInvitation(client, {
-            channel: invitation.channelId,
-            ts: invitation.messageTs,
-            text,
-            blocks: [],
-          });
+          const result = await updateInvitation(
+            client,
+            {
+              channel: invitation.channelId,
+              ts: invitation.messageTs,
+              text,
+              blocks: [],
+            },
+            context,
+            invitation.recipientId,
+          );
           if (
             !result.ok &&
             !["message_not_found", "message_not_modified"].includes(result.error ?? "")
@@ -596,14 +634,19 @@ async function reconcileInvitations(
             : { userId: invitation.recipientId, teamIds: [] };
           const visible = !!access && access.userId === invitation.recipientId &&
             canViewTask({ ...task, deleted: false } as Task, access);
-          const updated = await updateInvitation(client, {
-            channel: invitation.channelId,
-            ts: invitation.messageTs,
-            text: `${visible ? `*${escape(task.name)}*` : "Task"}\n\n🗑️ Deleted${
-              task.deletedBy ? ` by <@${task.deletedBy}>` : ""
-            }.`,
-            blocks: [],
-          });
+          const updated = await updateInvitation(
+            client,
+            {
+              channel: invitation.channelId,
+              ts: invitation.messageTs,
+              text: `${visible ? `*${escape(task.name)}*` : "Task"}\n\n🗑️ Deleted${
+                task.deletedBy ? ` by <@${task.deletedBy}>` : ""
+              }.`,
+              blocks: [],
+            },
+            context,
+            invitation.recipientId,
+          );
           if (
             !updated.ok &&
             !["message_not_found", "message_not_modified"].includes(updated.error ?? "")
@@ -707,6 +750,7 @@ export function assignmentBlocks(
         },
       ],
     },
+    { type: "divider" },
   ];
 }
 
@@ -776,7 +820,7 @@ export function assignmentNotificationText(
       : `You have been assigned task *${escape(task.name)}*.`,
     creatorReturn
       ? "Choose *Accept*, *Delete*, or *Delegate*. You can also reply here with `accept`, `delete`, or `delegate @person @team`."
-      : `Reply here with \`accept\`, \`reject\`, \`delegate @person\`, or \`done\`. `,
+      : `Reply here with \`accept\`, \`reject\`, \`delegate @person\`, or \`complete\`. `,
     ...(!creatorReturn && note?.trim() ? [`*Note:* ${escape(note.trim())}`] : []),
   ].join("\n\n");
 }
@@ -882,6 +926,11 @@ async function notifyAssignmentsUnlocked(
           : {}),
       });
       if (!response.ok || !strings(response.users, /^[UW][A-Z0-9]+$/)) {
+        context.reportFailure?.(
+          "load team members",
+          response.error ?? "invalid_membership",
+          target,
+        );
         failed.add(target);
         continue;
       }
@@ -952,6 +1001,7 @@ async function notifyAssignmentsUnlocked(
       if (context.executionId) await context.prepareInteractivity?.();
       const dm = await client.conversations.open({ users: recipient });
       if (!dm.ok || !dm.channel?.id || !/^D[A-Z0-9]+$/.test(dm.channel.id)) {
+        context.reportFailure?.("open recipient DM", dm.error ?? "missing_dm", recipient);
         failed.add(recipient);
         continue;
       }
@@ -1059,9 +1109,14 @@ async function notifyAssignmentsUnlocked(
               invitation,
             ),
           }
-          : {}),
+          : { blocks: replyBlocks(text, dm.channel.id) }),
       });
       if (!sent.ok || !sent.ts) {
+        context.reportFailure?.(
+          "send assignment invitation",
+          sent.error ?? "missing_timestamp",
+          recipient,
+        );
         failed.add(recipient);
         continue;
       }
@@ -1136,6 +1191,18 @@ export async function notifyTaskAssignments(
   context: NotificationContext = {},
 ): Promise<NotificationResult> {
   const failed = new Set<string>();
+  const issues: NonNullable<NotificationResult["issues"]> = [];
+  const deliveryContext = {
+    ...context,
+    reportFailure: (operation: string, code: string, target: string) => {
+      issues.push({
+        operation,
+        code: /^[a-z_]+$/.test(code) ? code : "unknown_error",
+        target,
+      });
+      context.reportFailure?.(operation, code, target);
+    },
+  };
   let interactive = false;
   for (const [eventKey, assigned] of Object.entries(task.assignmentEvents ?? {})) {
     if (!assigned.some((target) => target !== "all")) continue;
@@ -1146,10 +1213,10 @@ export async function notifyTaskAssignments(
       workspaceId,
       client,
       store,
-      context,
+      deliveryContext,
     );
     interactive ||= delivery.interactive;
     for (const target of delivery.failed) failed.add(target);
   }
-  return { failed: [...failed], interactive };
+  return { failed: [...failed], interactive, ...(issues.length ? { issues } : {}) };
 }

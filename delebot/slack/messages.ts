@@ -177,6 +177,7 @@ export function formatTask(
       ]
       : []),
     `*Description:* ${task.description ? escapeText(task.description) : ""}`,
+    `*Phase:* ${escapeText(task.completed ? "Complete" : task.phase ?? "")}`,
     `*Due:* ${dueDate(task.dueDate)}`,
     `*Priority:* ${
       task.priority == null
@@ -217,16 +218,28 @@ function chunks(text: string, maxLength = MAX_REPLY_LENGTH): string[] {
 
 export function messageSections(text: string): Array<{
   type: "section";
+  expand: true;
   text: { type: "mrkdwn"; text: string };
 }> {
   return chunks(text, 2900).map((part) => ({
     type: "section",
+    expand: true,
     text: { type: "mrkdwn", text: part },
   }));
 }
 
 export function separatedSections(text: string) {
-  return [{ type: "divider" as const }, ...messageSections(text)];
+  return [
+    { type: "divider" as const },
+    ...messageSections(text.replace(/\n*━{3,}\s*$/, "")),
+    { type: "divider" as const },
+  ];
+}
+
+export function replyBlocks(text: string, channel: string, thread?: string) {
+  return channel.startsWith("D") && (!thread)
+    ? separatedSections(text)
+    : messageSections(text);
 }
 
 export function splitTaskReply(text: string): string[] {

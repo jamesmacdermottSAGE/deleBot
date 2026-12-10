@@ -22,7 +22,7 @@ interface ResetClient {
 export async function resetTaskDatabase(
   client: ResetClient,
   beforeTaskClear?: (taskId: string) => Promise<void>,
-): Promise<{ tasks: number; notifications: number }> {
+): Promise<{ tasks: number; notifications: number; pending?: number }> {
   const collected = new Map<string, string[]>();
   for (
     const datastore of [
@@ -59,7 +59,53 @@ export async function resetTaskDatabase(
     collected.set(datastore, [...ids]);
   }
   if (beforeTaskClear) {
-    for (const id of collected.get("tasks")!) await beforeTaskClear(id);
+    let pending = 0;
+    for (const id of collected.get("tasks")!) {
+      try {
+        await beforeTaskClear(id);
+      } catch {
+        pending++;
+      }
+    }
+    if (pending) return { tasks: 0, notifications: 0, pending };
+    for (
+      const datastore of [
+        "assignment_notifications",
+        "task_conversations",
+        "task_displays",
+      ]
+    ) {
+      const ids = new Set(collected.get(datastore));
+      let cursor: string | undefined;
+      const cursors = new Set<string>();
+      do {
+        const page = await retrySlack(
+          "reset.query",
+          () =>
+            client.apps.datastore.query({
+              datastore,
+              limit: 100,
+              ...(cursor ? { cursor } : {}),
+            }),
+        );
+        if (!page.ok || !Array.isArray(page.items)) {
+          throw new Error("Cannot read reset cleanup records.");
+        }
+        for (const item of page.items) {
+          if (typeof item.id !== "string" || !item.id) {
+            throw new Error("Invalid reset cleanup record.");
+          }
+          if (datastore === "task_displays" && item.kind === "deletion-notice") continue;
+          ids.add(item.id);
+        }
+        cursor = page.next_cursor || page.response_metadata?.next_cursor || undefined;
+        if (cursor && cursors.has(cursor)) {
+          throw new Error("Repeated reset cleanup cursor.");
+        }
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+      collected.set(datastore, [...ids]);
+    }
   }
   for (const [datastore, ids] of collected) {
     if (client.apps.datastore.bulkDelete) {
@@ -76,7 +122,8 @@ export async function resetTaskDatabase(
             break;
           }
           if (
-            result.error !== "partial_failure" || !result.failed_items?.length ||
+            (!result.ok && result.error !== "partial_failure") ||
+            !result.failed_items?.length ||
             result.failed_items.some((id) => !batch.includes(id))
           ) {
             throw new Error("Reset could not finish.");

@@ -450,7 +450,7 @@ Deno.test("the inviter's collaboration request updates for acceptance and reject
   assert(
     f.updates.some((entry) =>
       entry.ts === bob.ts && entry.text.includes("Collaboration accepted") &&
-      entry.blocks.length === 0
+      entry.blocks.every((block) => block.type !== "actions")
     ),
   );
 });

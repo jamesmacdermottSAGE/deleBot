@@ -1,5 +1,6 @@
 import type { TaskPatch } from "./commands.ts";
 import { withKeyLock } from "./mutation.ts";
+import { deletedTask } from "./lifecycle.ts";
 import {
   canAccessTask,
   canManageTask,
@@ -17,10 +18,17 @@ import {
 } from "./service.ts";
 
 export interface CollaborationInvitation {
-  status: "pending" | "accepted" | "rejected";
+  status: "pending" | "accepted" | "rejected" | "cancelled";
   invitedBy: string;
   eventKey: string;
   rejectionNote?: string;
+}
+
+export interface TaskMessageReference {
+  channelId: string;
+  messageTs: string;
+  userId: string;
+  threadTs?: string;
 }
 
 export interface TaskActionRequest {
@@ -30,7 +38,7 @@ export interface TaskActionRequest {
   eventKey: string;
   resolvedBy?: string;
   rejectionNote?: string;
-  confirmations?: Array<{ channelId: string; messageTs: string; userId: string }>;
+  confirmations?: TaskMessageReference[];
 }
 
 export interface TaskFieldRequest {
@@ -40,7 +48,7 @@ export interface TaskFieldRequest {
   eventKey: string;
   patch?: TaskPatch;
   resolvedBy?: string;
-  confirmations?: Array<{ channelId: string; messageTs: string; userId: string }>;
+  confirmations?: TaskMessageReference[];
 }
 
 export interface ParticipationDelivery {
@@ -50,7 +58,7 @@ export interface ParticipationDelivery {
   reference: string;
   deliveries?: Record<string, ParticipationBinding>;
   workspaceId?: string;
-  confirmations?: Array<{ channelId: string; messageTs: string; userId: string }>;
+  confirmations?: TaskMessageReference[];
 }
 
 export interface ParticipationBinding {
@@ -61,6 +69,7 @@ export interface ParticipationBinding {
   messageTs?: string;
   contextSaved?: boolean;
   renderedText?: string;
+  messageRemoved?: boolean;
 }
 
 export interface TaskParticipation {
@@ -120,7 +129,9 @@ export function parseParticipation(value: unknown): TaskParticipation {
   for (const [id, entry] of Object.entries(value.collaborators)) {
     if (
       !isUser(id) || !record(entry) ||
-      !["pending", "accepted", "rejected"].includes(entry.status as string) ||
+      !["pending", "accepted", "rejected", "cancelled"].includes(
+        entry.status as string,
+      ) ||
       !isUser(entry.invitedBy) || !isKey(entry.eventKey) ||
       (entry.rejectionNote !== undefined &&
         (typeof entry.rejectionNote !== "string" || entry.rejectionNote.length > 2000))
@@ -153,6 +164,9 @@ export function parseParticipation(value: unknown): TaskParticipation {
           record(message) && typeof message.channelId === "string" &&
           /^[CDG][A-Z0-9]+$/.test(message.channelId) &&
           typeof message.messageTs === "string" && /^\d+\.\d+$/.test(message.messageTs) &&
+          (message.threadTs === undefined ||
+            (typeof message.threadTs === "string" &&
+              /^\d+\.\d+$/.test(message.threadTs))) &&
           isUser(message.userId) && message.userId === request.requestedBy
         ))
     ) throw new Error("Invalid task request confirmation.");
@@ -189,6 +203,9 @@ export function parseParticipation(value: unknown): TaskParticipation {
           record(message) && typeof message.channelId === "string" &&
           /^[CDG][A-Z0-9]+$/.test(message.channelId) &&
           typeof message.messageTs === "string" && /^\d+\.\d+$/.test(message.messageTs) &&
+          (message.threadTs === undefined ||
+            (typeof message.threadTs === "string" &&
+              /^\d+\.\d+$/.test(message.threadTs))) &&
           isUser(message.userId)
         ))
     ) {
@@ -210,6 +227,8 @@ export function parseParticipation(value: unknown): TaskParticipation {
             typeof binding.renderedText !== "string") ||
           (binding.contextSaved !== undefined &&
             typeof binding.contextSaved !== "boolean") ||
+          (binding.messageRemoved !== undefined &&
+            typeof binding.messageRemoved !== "boolean") ||
           (binding.messageTs !== undefined &&
             (typeof binding.messageTs !== "string" ||
               !/^\d+\.\d{1,6}$/.test(binding.messageTs)))
@@ -524,6 +543,11 @@ async function respondToTaskActionUnlocked(
     if (request.kind === "complete" || request.kind === "incomplete") {
       next.completed = request.kind === "complete";
       next.status = next.completed ? "completed" : "open";
+      next.phase = next.completed
+        ? "Complete"
+        : next.phase === "Complete"
+        ? ""
+        : next.phase;
     } else {
       next.deleted = true;
       next.deletedBy = context.userId;
@@ -539,8 +563,9 @@ async function respondToTaskActionUnlocked(
       }
     }
   }
-  await repository.save(next);
-  return { task: next, updated: true };
+  const saved = next.deleted ? deletedTask(next, context.userId) : next;
+  await repository.save(saved);
+  return { task: saved, updated: true };
 }
 
 async function freshMutation<T>(
@@ -552,6 +577,57 @@ async function freshMutation<T>(
     const current = await repository.findById(task.id);
     if (!current) throw new TaskCommandError("This task is no longer available.");
     return await mutate(current);
+  });
+}
+
+export async function closeTaskRequests(
+  task: Task,
+  context: TaskContext,
+  repository: TaskRepository,
+  access: TaskAccess,
+): Promise<MutationResult & { closed: number }> {
+  return await freshMutation(task, repository, async (current) => {
+    const key = authorizeViewer(current, context, access);
+    if (current.appliedEvents?.includes(key)) {
+      return { task: current, updated: false, closed: 0 };
+    }
+    const next = structuredClone(current);
+    let closed = 0;
+    const existedAtClose = (eventKey: string) => {
+      const timestamp = /:(\d+\.\d+)$/.exec(eventKey)?.[1];
+      return !timestamp || Number(timestamp) <= Number(context.messageTs);
+    };
+    for (
+      const request of [
+        ...Object.values(next.participation?.requests ?? {}),
+        ...Object.values(next.participation?.fieldRequests ?? {}),
+      ]
+    ) {
+      if (
+        request.requestedBy !== context.userId || request.status !== "pending" ||
+        !existedAtClose(request.eventKey)
+      ) {
+        continue;
+      }
+      request.status = "cancelled";
+      request.resolvedBy = context.userId;
+      closed++;
+    }
+    for (const invitation of Object.values(next.participation?.collaborators ?? {})) {
+      if (
+        invitation.invitedBy !== context.userId || invitation.status !== "pending" ||
+        !existedAtClose(invitation.eventKey)
+      ) {
+        continue;
+      }
+      invitation.status = "cancelled";
+      closed++;
+    }
+    if (closed) {
+      next.appliedEvents = [...next.appliedEvents ?? [], key];
+      await repository.save(next);
+    }
+    return { task: next, updated: closed > 0, closed };
   });
 }
 
@@ -636,7 +712,7 @@ export async function respondToTaskAction(
 export async function rememberRequestConfirmation(
   task: Task,
   requestId: string,
-  message: { channelId: string; messageTs: string; userId: string },
+  message: TaskMessageReference,
   repository: TaskRepository,
 ): Promise<Task> {
   return await freshMutation(task, repository, async (current) => {
@@ -660,7 +736,7 @@ export async function rememberRequestConfirmation(
 export async function rememberCollaborationConfirmation(
   task: Task,
   eventKey: string,
-  message: { channelId: string; messageTs: string; userId: string },
+  message: TaskMessageReference,
   repository: TaskRepository,
 ): Promise<Task> {
   return await freshMutation(task, repository, async (current) => {
@@ -736,7 +812,7 @@ export async function respondToTaskFields(
 export async function rememberFieldConfirmation(
   task: Task,
   requestId: string,
-  message: { channelId: string; messageTs: string; userId: string },
+  message: TaskMessageReference,
   repository: TaskRepository,
 ): Promise<Task> {
   return await freshMutation(task, repository, async (current) => {

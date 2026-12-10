@@ -252,7 +252,8 @@ Deno.test("accept updates the original DM with task identity and completes only 
       !f.updates[0].text.includes(`#${f.task.number}`),
   );
   assert(
-    f.updates[0].text.includes("Review &lt;PRs&gt;") && f.updates[0].blocks.length === 0,
+    f.updates[0].text.includes("Review &lt;PRs&gt;") &&
+      f.updates[0].blocks.every((block) => block.type !== "actions"),
   );
   assert(f.repository.rows.get(f.task.id)!.assignees.join() === "UALICE");
   const writes = f.repository.writes;
@@ -323,7 +324,7 @@ Deno.test("accepting a team invitation claims the task and cancels the other mem
   assert(
     f.updates.some((item) =>
       item.channel === "DUBOB" && item.text.includes("Accepted by <@UALICE>") &&
-      item.blocks.length === 0
+      item.blocks.every((block) => block.type !== "actions")
     ),
   );
   assert(f.completed.join() === "FXORIGIN");
@@ -471,7 +472,7 @@ Deno.test("failed return delivery retries without repeating the rejection or a s
   const rejection = f.action(ASSIGNMENT_REJECT);
   const failed = await handleAssignmentAction(rejection, f.dependencies);
   assert(
-    !failed.ok && failed.interactive && failed.error?.includes("response was saved"),
+    !failed.ok && failed.interactive && failed.error?.includes("task change is saved"),
   );
   assert(f.repository.rows.get(f.task.id)!.assignees.join() === "UCREATOR");
   assert(f.completed.length === 0 && f.posts.length === 1);
@@ -1122,7 +1123,7 @@ Deno.test("a secondary card refresh failure cannot leave accepted invitation con
   assert(
     f.updates.some((message) =>
       message.channel === "DUALICE" && message.text.includes("Accepted") &&
-      message.blocks.length === 0
+      message.blocks.every((block) => block.type !== "actions")
     ),
   );
 });

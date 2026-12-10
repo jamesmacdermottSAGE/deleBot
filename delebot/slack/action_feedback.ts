@@ -1,4 +1,5 @@
 import type { MessageBlocks } from "./notifications.ts";
+import { replyBlocks } from "./messages.ts";
 
 const queued = new Map<string, number>();
 export async function queueMessageAction(
@@ -21,18 +22,23 @@ export async function queueMessageAction(
   if (queued.has(key)) return;
   queued.set(key, now);
   const text = message?.text || "Processing your response…";
+  const blocks = (message?.blocks ?? replyBlocks(text, channel)).filter((block) =>
+    block.type !== "actions"
+  );
+  blocks.splice(
+    blocks.at(-1)?.type === "divider" ? blocks.length - 1 : blocks.length,
+    0,
+    {
+      type: "context",
+      elements: [{ type: "mrkdwn", text: "⏳ Processing your response…" }],
+    },
+  );
   try {
     const updated = await client.chat.update({
       channel,
       ts,
       text,
-      blocks: [
-        ...(message?.blocks ?? []).filter((block) => block.type !== "actions"),
-        {
-          type: "context",
-          elements: [{ type: "mrkdwn", text: "⏳ Processing your response…" }],
-        },
-      ],
+      blocks,
     });
     if (!updated.ok && updated.error !== "message_not_modified") {
       throw new Error("Cannot hide action buttons.");

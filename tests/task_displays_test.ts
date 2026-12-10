@@ -384,7 +384,11 @@ for (const variant of ["person", "team", "returned", "note", "creator-return"]) 
       posts === 1,
       "Repair must update the same DM, preserving its execution binding",
     );
-    assert(messages.get("DCREATOR:11.1")!.blocks?.length === 0);
+    assert(
+      messages.get("DCREATOR:11.1")!.blocks?.every((block) =>
+        block.type !== "actions"
+      ),
+    );
     if (teamAssignment) {
       assert(membershipCalls > 0 && deletions === 0);
       membershipAvailable = false;

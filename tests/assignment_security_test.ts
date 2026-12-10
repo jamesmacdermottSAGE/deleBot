@@ -248,7 +248,8 @@ Deno.test("a recipient with viewing permission and no editing permission can acc
     const result = await handleAssignmentAction(f.action(actionId), f.dependencies);
     assert(
       result.ok ||
-        (actionId === ASSIGNMENT_REJECT && result.error?.includes("response was saved")),
+        (actionId === ASSIGNMENT_REJECT &&
+          result.error?.includes("task change is saved")),
     );
     const saved = f.repository.rows.get(f.task.id)!;
     assert(saved.editPerms?.length === 0 && saved.viewPerms?.join() === "UALICE");
@@ -256,7 +257,7 @@ Deno.test("a recipient with viewing permission and no editing permission can acc
       assert(f.invitation().status === "accepted" && saved.assignees.join() === "UALICE");
       assert(
         f.updates[0]?.text.endsWith("\n\n✅ Accepted") &&
-          f.updates[0]?.blocks.length === 0,
+          f.updates[0]?.blocks.every((block) => block.type !== "actions"),
       );
     } else {
       assert(
