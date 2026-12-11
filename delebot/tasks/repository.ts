@@ -76,10 +76,19 @@ export interface TaskRepository {
   findBySource(channelId: string, messageTs: string): Promise<Task | null>;
 
   findById(id: string): Promise<Task | null>;
-  findInThread(channelId: string, threadTs: string): Promise<Task[]>;
+  findByNumber?(
+    number: number,
+    access: TaskAccess,
+    includeDeleted?: boolean,
+  ): Promise<Task[]>;
+  findInThread(
+    channelId: string,
+    threadTs: string,
+    includeDeleted?: boolean,
+  ): Promise<Task[]>;
   save(task: Task): Promise<void>;
   delete(task: Task): Promise<void>;
-  list(access: TaskAccess): Promise<Task[]>;
+  list(access: TaskAccess, includeDeleted?: boolean): Promise<Task[]>;
   referencedTeamIds(): Promise<string[]>;
 }
 
@@ -90,6 +99,22 @@ export class TaskStorageError extends Error {
     super(`Cannot ${operation} task: ${/^[a-z_]+$/.test(code) ? code : "unknown_error"}`);
     this.name = "TaskStorageError";
   }
+}
+
+// Distinguish malformed persisted data from failed Slack reads. Reset may clear
+// the former; authentication, permissions and network failures must still pause.
+export class TaskRecordError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "TaskRecordError";
+  }
+}
+
+function recordError(error: unknown): Error {
+  if (error instanceof TaskRecordError || error instanceof TaskStorageError) return error;
+  return new TaskRecordError(error instanceof Error ? error.message : String(error), {
+    cause: error,
+  });
 }
 
 interface DatastoreResult {
@@ -131,6 +156,14 @@ function isDueDate(value: unknown): value is string {
 }
 
 function fromRecord(row: Record<string, unknown>): Task {
+  try {
+    return parseRecord(row);
+  } catch (error) {
+    throw recordError(error);
+  }
+}
+
+function parseRecord(row: Record<string, unknown>): Task {
   if (!Number.isSafeInteger(row.number) || (row.number as number) < 1) {
     throw new Error("Task datastore contains an invalid record.");
   }
@@ -164,6 +197,9 @@ function fromRecord(row: Record<string, unknown>): Task {
       (!Number.isInteger(priority) || (priority as number) < 1 ||
         (priority as number) > 5)) ||
     typeof row.description !== "string" ||
+    (row.owners !== undefined &&
+      (!stringArray(row.owners) || row.owners.length < 1 || row.owners.length > 20 ||
+        row.owners.some((id) => !/^[UW][A-Z0-9]+$/.test(id)))) ||
     (row.phase !== undefined &&
       (typeof row.phase !== "string" || row.phase.length > 200)) ||
     !stringArray(row.links) || !stringArray(row.assignees) ||
@@ -205,6 +241,9 @@ function fromRecord(row: Record<string, unknown>): Task {
     ...workflowState(row.workflow_state),
     number: row.number as number,
     name: row.name as string,
+    owners: row.owners === undefined
+      ? [row.created_by as string]
+      : [...row.owners as string[]],
     links: [...row.links],
     ...(row.jira_links === undefined
       ? {}
@@ -252,11 +291,15 @@ async function restoreLegacyNumber(
   row: Record<string, unknown>,
   task: Task,
 ): Promise<Task> {
-  if (row.number_text === undefined && task.number > 1_000_000_000_000) {
-    const original = await taskNumber(task.channelId, task.messageTs);
-    if (Math.abs(original - task.number) < 1000) task.number = original;
+  try {
+    if (row.number_text === undefined && task.number > 1_000_000_000_000) {
+      const original = await taskNumber(task.channelId, task.messageTs);
+      if (Math.abs(original - task.number) < 1000) task.number = original;
+    }
+    return task;
+  } catch (error) {
+    throw recordError(error);
   }
-  return task;
 }
 
 function parseResponses(value: unknown): NonNullable<Task["assignmentResponses"]> {
@@ -329,6 +372,7 @@ function toRecord(task: Task): Record<string, unknown> {
     number: task.number,
     number_text: String(task.number),
     name: task.name,
+    owners: task.owners ?? [task.createdBy],
     links: task.links,
     ...(task.jiraLinks === undefined ? {} : { jira_links: task.jiraLinks }),
     ...(task.githubLinks === undefined ? {} : { github_links: task.githubLinks }),
@@ -428,18 +472,69 @@ export class SlackTaskRepository implements TaskRepository {
     if (!result.item || Object.keys(result.item).length === 0) return null;
     const task = await restoreLegacyNumber(result.item, fromRecord(result.item));
     if (task.channelId !== channelId || task.messageTs !== messageTs) {
-      throw new Error("Task datastore returned a task from another message.");
+      throw new TaskRecordError("Task datastore returned a task from another message.");
     }
     return task;
   }
 
   async findById(id: string): Promise<Task | null> {
     const match = /^([^:]+):([^:]+)$/.exec(id);
-    if (!match) throw new Error("Invalid task reference.");
+    if (!match) throw new TaskRecordError("Invalid task reference.");
     return await this.findBySource(match[1], match[2]);
   }
 
-  async findInThread(channelId: string, threadTs: string): Promise<Task[]> {
+  async findByNumber(
+    number: number,
+    access: TaskAccess,
+    includeDeleted = false,
+  ): Promise<Task[]> {
+    const tasks: Task[] = [], cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const result = await this.client.apps.datastore.query({
+        datastore: TasksDatastore.name,
+        expression:
+          "#text = :text OR #number = :number OR (attribute_not_exists(#text) AND #number BETWEEN :low AND :high)",
+        expression_attributes: { "#text": "number_text", "#number": "number" },
+        expression_values: {
+          ":text": String(number),
+          ":number": number,
+          ":low": number - 999,
+          ":high": number + 999,
+        },
+        limit: 100,
+        ...(cursor ? { cursor } : {}),
+      });
+      if (!result.ok || !Array.isArray(result.items)) {
+        throw new TaskStorageError("read", result.error ?? "invalid_response");
+      }
+      for (const row of result.items) {
+        const matches = row.number_text === String(number) || row.number === number ||
+          row.number_text === undefined && typeof row.number === "number" &&
+            number > 1_000_000_000_000 && Math.abs(row.number - number) < 1000;
+        // Parse only matching records. A corrupt unrelated task must not prevent
+        // a task-number delete or the retry of an already-deleted task.
+        if (!matches) continue;
+        const task = await restoreLegacyNumber(row, fromRecord(row));
+        if (
+          task.number === number &&
+          canAccessTask(includeDeleted ? { ...task, deleted: false } : task, access)
+        ) tasks.push(task);
+      }
+      cursor = result.next_cursor || result.response_metadata?.next_cursor || undefined;
+      if (cursor && cursors.has(cursor)) {
+        throw new TaskStorageError("read", "repeated_cursor");
+      }
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    return tasks;
+  }
+
+  async findInThread(
+    channelId: string,
+    threadTs: string,
+    includeDeleted = false,
+  ): Promise<Task[]> {
     const tasks: Task[] = [];
     const cursors = new Set<string>();
     let cursor: string | undefined;
@@ -462,7 +557,10 @@ export class SlackTaskRepository implements TaskRepository {
       }
       for (const row of result.items) {
         const task = await restoreLegacyNumber(row, fromRecord(row));
-        if (!task.deleted && task.channelId === channelId && task.threadTs === threadTs) {
+        if (
+          (includeDeleted || !task.deleted) && task.channelId === channelId &&
+          task.threadTs === threadTs
+        ) {
           tasks.push(task);
         }
       }
@@ -492,7 +590,7 @@ export class SlackTaskRepository implements TaskRepository {
     await this.save({ ...task, deleted: true });
   }
 
-  async list(access: TaskAccess): Promise<Task[]> {
+  async list(access: TaskAccess, includeDeleted = false): Promise<Task[]> {
     const expressionValues: Record<string, string | number> = {
       ":all": "all",
       ":zero": 0,
@@ -522,13 +620,16 @@ export class SlackTaskRepository implements TaskRepository {
         datastore: TasksDatastore.name,
         expression: `(${
           viewingPermissions.join(" OR ")
-        }) OR (attribute_not_exists(#view) AND (${legacyPermissions.join(" OR ")}))`,
+        }) OR contains(#owners, :user) OR (attribute_not_exists(#owners) AND #creator = :user) OR (attribute_not_exists(#view) AND (${
+          legacyPermissions.join(" OR ")
+        }))`,
         expression_attributes: {
           "#teams": "teams",
           "#creator": "created_by",
           "#version": "assignment_version",
           "#assigned": "assigned_to",
           "#view": "view_perms",
+          "#owners": "owners",
         },
         expression_values: expressionValues,
         limit: 100,
@@ -542,7 +643,9 @@ export class SlackTaskRepository implements TaskRepository {
       }
       for (const row of result.items) {
         const task = await restoreLegacyNumber(row, fromRecord(row));
-        if (canAccessTask(task, access)) tasks.push(task);
+        if (canAccessTask(includeDeleted ? { ...task, deleted: false } : task, access)) {
+          tasks.push(task);
+        }
       }
       cursor = result.next_cursor || result.response_metadata?.next_cursor || undefined;
       if (cursor) {

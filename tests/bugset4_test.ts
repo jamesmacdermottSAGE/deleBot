@@ -15,7 +15,6 @@ import {
 } from "../delebot/slack/participation_messages.ts";
 import { parseTaskCommand } from "../delebot/tasks/commands.ts";
 import { formatTask } from "../delebot/slack/messages.ts";
-import { resetTaskDatabase } from "../delebot/tasks/reset.ts";
 import { queueMessageAction } from "../delebot/slack/action_feedback.ts";
 
 Deno.test("BS4 deletion updates cards and sends one top-level DM per participant without a thread duplicate", async () => {
@@ -87,7 +86,7 @@ Deno.test("BS4 accepted owner can invite collaborators without Access and comple
   }
   assert(!f.task().deleted && !f.task().completed);
   assert(Object.values(f.task().participation!.requests).length === 2);
-  assert(f.task().editPerms?.join() === "UCREATOR");
+  assert(f.task().owners?.join() === "UCREATOR" && f.task().editPerms?.length === 0);
 });
 
 Deno.test("BS4 block persists field restrictions, covers replace and clear, and respects granted Access", async () => {
@@ -282,44 +281,6 @@ Deno.test("BS4 space is blank and tall; priority markers only appear on p1 and p
       line,
     );
   }
-});
-
-Deno.test("BS4 reset batches 25 records, retries only partial failures, and clears stale contexts", async () => {
-  const stores = new Map(
-    ["tasks", "assignment_notifications", "task_conversations", "task_displays"].map((
-      name,
-    ) => [name, Array.from({ length: 27 }, (_, n) => `${name}-${n}`)]),
-  );
-  const calls: Array<{ datastore: string; ids: string[] }> = [];
-  const result = await resetTaskDatabase({
-    apps: {
-      datastore: {
-        query: ({ datastore }) =>
-          Promise.resolve({
-            ok: true,
-            items: stores.get(datastore)!.map((id) => ({ id })),
-          }),
-        delete: () => {
-          throw new Error("Use bulk deletion");
-        },
-        bulkDelete: (args) => {
-          calls.push(args);
-          if (calls.length === 1) {
-            return Promise.resolve({
-              ok: false,
-              error: "partial_failure",
-              failed_items: [args.ids[0]],
-            });
-          }
-          return Promise.resolve({ ok: true, failed_items: [] });
-        },
-      },
-    },
-  });
-  assert(result.tasks === 27 && result.notifications === 27);
-  assert(calls.length === 9 && calls.every((call) => call.ids.length <= 25));
-  assert(calls[1].ids.join() === "tasks-0");
-  assert(new Set(calls.map((call) => call.datastore)).size === 4);
 });
 
 Deno.test("BS4 long assignment cards split into valid sections and keep one set of controls", async () => {

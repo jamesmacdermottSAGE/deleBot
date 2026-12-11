@@ -3,7 +3,14 @@ import { withKeyLock } from "../tasks/mutation.ts";
 import { SlackTaskRepository } from "../tasks/repository.ts";
 import { SlackDmContexts } from "./dm_context.ts";
 import { DefineDatastore, Schema } from "deno-slack-sdk/mod.ts";
-import { canAccessTask, canManageTask, isPublicTask } from "../tasks/access.ts";
+import {
+  canAccessTask,
+  canManageTask,
+  isActiveAssignee,
+  isPublicTask,
+  isTaskOwner,
+  taskOwners,
+} from "../tasks/access.ts";
 import type { Task, TaskAccess } from "../tasks/models.ts";
 import {
   formatTask,
@@ -56,6 +63,8 @@ export const TaskDisplaysDatastore = DefineDatastore({
   },
 });
 export interface TaskUpdateNotice {
+  before?: Task;
+  acceptedUserId?: string;
   eventKey: string;
   text: string;
   sourceChannel: string;
@@ -472,7 +481,7 @@ export class SlackTaskDisplays implements TaskDisplays {
             ? `${taskTitle(task)}\n\n✅ Completed.`
             : `${taskTitle(task)}\n\n✅ Accepted by <@${acceptedBy}>. ${
               invitation.recipientId === acceptedBy
-                ? "You own this task."
+                ? "You are assigned to this task."
                 : "This invitation is closed."
             }`;
           const result = await this.client.chat.update({
@@ -577,7 +586,9 @@ export class SlackTaskDisplays implements TaskDisplays {
       }
       if (notice.directMessage && this.client.conversations) {
         const users = new Set([
-          task.createdBy,
+          ...taskOwners(task),
+          ...(notice.before ? taskOwners(notice.before) : []),
+          ...task.assignees.filter((id) => /^[UW]/.test(id)),
           ...[...destinations.values()].map((d) => d.user),
           ...Object.keys(task.assignmentResponses ?? {}).filter((id) => /^[UW]/.test(id)),
           ...Object.keys(task.participation?.collaborators ?? {}),
@@ -592,20 +603,12 @@ export class SlackTaskDisplays implements TaskDisplays {
               access.userId !== user ||
               !canAccessTask({ ...task, deleted: false }, access)
             ) continue;
-            const response = task.assignmentResponses?.[user]?.status;
-            const collaboration = task.participation?.collaborators[user]?.status;
-            const accepted = response === "accepted" || collaboration === "accepted";
-            if (
-              !task.deleted && user !== task.createdBy && !accepted &&
-              !notice.accessGrantedTo?.includes(user)
-            ) continue;
-            const involved = user === task.createdBy ||
-              canManageTask({ ...task, deleted: false }, access) ||
-              task.assignees.some((id) =>
-                id === user || id === "all" || access.teamIds.includes(id)
-              ) ||
-              ["accepted", "delegated", "pending"].includes(response ?? "") ||
-              ["accepted", "pending"].includes(collaboration ?? "");
+            const removed = !!notice.before &&
+              isActiveAssignee(notice.before, access, true) &&
+              !isActiveAssignee(task, access);
+            const involved = isTaskOwner(task, user) ||
+              isActiveAssignee(task, access, !task.deleted) || removed ||
+              notice.accessGrantedTo?.includes(user);
             if (!involved) continue;
             const dm = await this.client.conversations.open({ users: user });
             if (!dm.ok || !dm.channel?.id || !/^D[A-Z0-9]+$/.test(dm.channel.id)) {
@@ -630,9 +633,29 @@ export class SlackTaskDisplays implements TaskDisplays {
         ) continue;
         try {
           const access = await loadAccess(destination.user);
+          const added = notice.before
+            ? task.assignees.filter((id) => !notice.before!.assignees.includes(id))
+            : [];
+          const addedNames = added.map((id) =>
+            /^[UW]/.test(id) ? `<@${id}>` : id === "all" ? "Everyone" : `Team ${id}`
+          ).join(", ");
           const noticeText = notice.accessGrantedTo?.includes(destination.user) &&
               canManageTask({ ...task, deleted: false }, access)
             ? `🔑 You have been granted Access to ${taskTitle(task)}.`
+            : notice.before && isActiveAssignee(notice.before, access, true) &&
+                !isActiveAssignee(task, access)
+            ? `↪️ You have been unassigned from ${taskTitle(task)}${
+              notice.actorId ? ` by <@${notice.actorId}>` : ""
+            }.`
+            : notice.acceptedUserId && isActiveAssignee(task, access, true) &&
+                destination.user !== notice.acceptedUserId
+            ? `👥 <@${notice.acceptedUserId}> accepted ${
+              taskTitle(task)
+            } and joined you as a fellow assignee.`
+            : added.length && isActiveAssignee(task, access, true)
+            ? `👥 ${addedNames} ${added.length === 1 ? "has" : "have"} been invited to ${
+              taskTitle(task)
+            }. You remain assigned.`
             : notice.text;
           if (
             task.deleted && notice.directMessage &&
@@ -642,6 +665,10 @@ export class SlackTaskDisplays implements TaskDisplays {
             )
           ) continue;
           if (!canAccessTask({ ...task, deleted: false }, access)) continue;
+          if (
+            !notice.directMessage && !isTaskOwner(task, destination.user) &&
+            !isActiveAssignee(task, access, true)
+          ) continue;
           const destinationKey =
             `${destination.channel}:${destination.thread}:${destination.user}`;
           if (sentDestinations.has(destinationKey)) continue;

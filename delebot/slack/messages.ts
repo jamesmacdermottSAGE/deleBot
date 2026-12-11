@@ -1,4 +1,5 @@
 import type { Task } from "../tasks/models.ts";
+import { taskOwners } from "../tasks/access.ts";
 
 export const GREETING = [
   "💬 DM DeleBot directly; no bot mention needed.",
@@ -6,7 +7,7 @@ export const GREETING = [
   "*List:* `ls` prints the thread’s task or lists incomplete tasks. `ls complete` lists completed tasks; `ls me` includes direct and team assignments; `ls collab` shows collaborations.",
   "Reply in a task’s thread with `accept`, `reject`, `delegate @person`, edits, `complete`, or `incomplete`. A number also works: `123 complete`.",
   "*Help:* `task ?` for creation, editing and delegation; `ls ?` for list filters.",
-  "Owners invite collaborators with `collab @person`. Without Access, complete/incomplete/delete send approval requests.",
+  "Accepted assignees invite collaborators with `collab @person`. Without ownership or Access, complete/incomplete/delete send requests.",
   "*Space:* `space` adds a large visual separator in your DM.",
 ].join("\n\n");
 
@@ -133,6 +134,7 @@ function permissions(
   teamNames: Record<string, string>,
 ): string {
   if (ids === undefined) return "Existing task access";
+  if (!ids.length) return "None";
   if (ids.length === 1 && ids[0] === "all") return "All";
   return ids.map((id) =>
     /^S/.test(id)
@@ -163,6 +165,7 @@ export function formatTask(
   return [
     showNumber ? `*Task #${task.number}: ${escapeText(task.name)}*` : taskTitle(task),
     `*Assignees:* ${assignees(task, teamNames)}`,
+    `*Owners:* ${taskOwners(task).map(mention).join(", ")}`,
     ...declinedSummary(task),
     ...(task.participation &&
         Object.entries(task.participation.collaborators).some(([, entry]) =>
@@ -186,7 +189,12 @@ export function formatTask(
           task.priority === 1 ? " ❗❗" : task.priority === 2 ? " ❗" : ""
         }`
     }`,
-    `*Access:* ${permissions(task.editPerms, teamNames)}`,
+    `*Access:* ${
+      permissions(
+        task.editPerms?.filter((id) => !taskOwners(task).includes(id)),
+        teamNames,
+      )
+    }`,
     task.links.length ? `*Links:*\n${task.links.map(link).join("\n")}` : "*Links:* ",
     task.jiraLinks?.length
       ? `*Jira:*\n${task.jiraLinks.map(link).join("\n")}`

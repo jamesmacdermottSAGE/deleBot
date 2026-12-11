@@ -14,6 +14,7 @@
   - [Bug Set 6](#bug-set-6)
   - [Bug Set 7](#bug-set-7)
   - [Bug Set 8](#bug-set-8)
+  - [Bug Set 9](#bug-set-9)
 
 ## Key
 
@@ -28,6 +29,7 @@
 - `^+ , ^!` means "accepts/rejects update request"
 - `*` means "blocks a field from being amended" (unless user has access)
 - `**` means "sets field alteration to request only" (unless user has access)s
+- `**!` means "removes field alteration being request only"
 - `||` separates task trees that remain related
 - `close` means closes all open requests made by the user ie. deletion collaboration etc.
 - `x(t)` means user `x` creates task `t`
@@ -523,8 +525,6 @@
   :wastebasket: t Deleted by @sd0ce7evgx09_user.
   [1:25 PM]
   :wastebasket: t is deleted. Earlier message cleanup could not finish; retry delete in this thread.
-  (edited)
-  [1:26 PM]
   ```
 
 - Error on task deletion in thread (context: ran after delete all failures)
@@ -534,15 +534,13 @@
   delete
   DeleBot Dev (local)  [1:25 PM]
   Slack's datastore request limit prevented this task load. Wait briefly and retry; I have not confirmed the change.
-  (edited)
-  sd0ce7evgx09_user  [1:33 PM]
   ```
 
 - (from bs7) delete all should bypass access rights as it is a dev command that will be removed in release
 
   sd0ce7evgx09_user  [1:40 PM]
 
-- `x -> y+ | x^(-> z) = t(z)` , y should receive a message they have been unassigned the task, rather than the usual message : assignmentMessage Assignees updated. Amended by @sd0ce7evgx09_user
+- `x -> y+ | x^(-> z+) = t(z)` , y should receive a message they have been unassigned the task, rather than the usual message : assignmentMessage Assignees updated. Amended by @sd0ce7evgx09_user
 
   [1:42 PM]
 
@@ -551,9 +549,6 @@
   sd0ce7evgx09_user  [1:50 PM]
 
 - Add new field Owner that shows who the owners of a task is. An owner will always have access so for `x(t)` they are no longer initially set as having access, instead are an owner. This means a user can have access to edit a task while not being an owner of the task. For `x(t)`, `x^(access = x) = t(access = None)`  as owners do need to be set as having access, hence they will a receive a message like you x is already an owner
-
-  (edited)
-  [1:51 PM]
 
 - `x -> y+ | x^(-> z) = t(z) | x^(f)`  , y is still receiving notifications when t is updated despite no longer being an assignee. Only task owners and assignees should receive notifications
 
@@ -585,7 +580,101 @@
 
 - Add functionality block all  in a thread that blocks all fields, same with requests all etc
 
-  (edited)
-  [2:14 PM]
-
 - Don't allow user to assign slack security, slack themselves etc, only workspace users
+
+## Bug Set 9
+
+- I keep getting this warning icon with breakages on console too
+
+  ```text
+  00,"cursor":"eyJfX2NWaVhnOTJ4Ym5fXyI6eyJTIjoiRDBDRTlDQTVNVjM6MTc5NjkxMjE3NS45ODc1MDk6VTBDRjAwTU1aMjQifX0="}'
+  2026-12-11 11:10:09 [error] [Fn0CE0CG6C0M] (Trace=Tr0CRR5BBCGZ) Function 'Handle a DeleBot task command' (app function) failed
+          event_dispatch_failed
+  2026-12-11 11:10:09 [error] [Wf0CE5FQ82CS] (Trace=Tr0CRR5BBCGZ) Workflow step 'Handle a DeleBot task command' failed
+  2026-12-11 11:10:09 [error] [Wf0CE5FQ82CS] (Trace=Tr0CRR5BBCGZ) Workflow 'DeleBot replies' failed
+          Function failed to execute
+  2026-12-11 11:10:10 [error] [Fn0CDQA0AD71] (Trace=Tr0CRR5BBCGZ) Function 'DeleBot replies' (workflow function) failed
+          Function failed to execute
+  ```
+
+  image.png [11:12 AM]
+
+- im assuming bot struggles with multitasking?
+
+  [11:13 AM]
+
+- Assigner should get the message that the x accepted the assignment here not a general assignees updated, i want to completely remove these generic messages
+
+  sd0ce7evgx09_user  [11:12 AM]
+
+  ```text
+  assign @JamesM2
+  DeleBot Dev (local)  [11:12 AM]
+  :memo: reassigning <@U0CHLK1K5L7> Assignees updated.
+  [11:15 AM]
+  ```
+
+- In task prints, field access should be displayed as blank like the others not None
+
+  [11:19 AM]
+
+- For `x -> y+ | x -> x` , y should get a notification that x has been assigned not just invited. Have the message be @sd0ce7evgx09_user has been invited to reassigning <@U0CHLK1K5L7>. You remain assigned. when  `x -> y+ | x -> z`  as z hasnt accepted yet, but have this message change indicating that z is also an assignee on task t when z does accept. For  `x -> y+ | x -> z!`  , message to y saying z has been invited should be changed to z was invited and rejected
+
+  [11:21 AM]
+
+- edit messages ie reassigning <@U0CHLK1K5L7> Links updated. Amended by @sd0ce7evgx09_user. should say what it has been edited to rather than just updated
+
+  [11:23 AM]
+
+- `x(t)` , `x^(owner = y)`  , y should be told they have been added as an owner to t not just reassigning <@U0CHLK1K5L7> Owners updated. Access updated. Amended by @sd0ce7evgx09_user. as stated, lets remove generic messages
+
+  sd0ce7evgx09_user  [11:31 AM]
+
+- Always include a by x ie for
+
+  ```text
+  JamesM2  [11:30 AM]
+  jira j.com
+  DeleBot Dev (local)  [11:30 AM]
+  blockMessage
+
+  :x: Changes rejected: Jira links.
+
+  Reason: Jira already linked
+  ```
+
+  we want changes rejected by x …
+
+  [11:32 AM]
+
+- Add thread command view blocked and view requests so user can see what fields are blocked/request only
+
+  sd0ce7evgx09_user  [11:38 AM]
+
+- on several occasions the server acts up and turns into a huge mess:
+
+  ```text
+  DeleBot Dev (local)  [11:34 AM]
+  :memo: blockMessage Owners no longer request-only.
+  [11:34 AM]
+  blockMessage
+
+  Your change was saved, but some collaboration or approval messages could not be delivered. Update the task to retry.
+  sd0ce7evgx09_user  [11:36 AM] delete
+  delete
+  DeleBot Dev (local)  [11:36 AM]
+  :wastebasket: blockMessage Deleted by @sd0ce7evgx09_user. Cleaning up its messages…
+  [11:36 AM]
+  blockMessage
+
+  I couldn't confirm that the changes were saved. Check the task before trying again.
+  [11:36 AM]
+  blockMessage
+
+  Your change was saved, but some collaboration or approval messages could not be delivered. Update the task to retry.
+  [11:36 AM]
+  :wastebasket: blockMessage is deleted. Earlier message cleanup could not finish; retry delete in this thread.
+  sd0ce7evgx09_user  [11:44 AM]
+  ```
+
+- `x -> y+ ^(owner = y)` returns Only a task owner can add or replace owners. which is good. But lets change it so owner is always request based unless blocked by x. Owner field cannot have its requests removed, user will get a message if they try doing this. `x(t)`, `x*(owners)` , `x*!(owners) = t(owners**)`  ie x unblocks owners, it should go back to being request only not open

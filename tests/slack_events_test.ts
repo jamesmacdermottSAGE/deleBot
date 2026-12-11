@@ -89,7 +89,10 @@ function fixture() {
   };
   const client: MessageClient = {
     auth: { test: () => Promise.resolve({ ok: true, user_id: "UBOT" }) },
-    users: { info: () => Promise.resolve({ ok: true, user: { is_bot: false } }) },
+    users: {
+      info: () =>
+        Promise.resolve({ ok: true, user: { is_bot: false, team_id: "TWORKSPACE" } }),
+    },
     conversations: {
       info: () =>
         Promise.resolve({ ok: true, channel: { context_team_id: "TWORKSPACE" } }),
@@ -796,7 +799,14 @@ Deno.test("all-team creation replies in the source thread and tasks ls goes to a
 Deno.test("enterprise team creation passes the channel workspace into the membership lookup", async () => {
   const { event, client, posts } = fixture();
   client.users.info = () =>
-    Promise.resolve({ ok: true, user: { is_bot: false, team_id: "EENTERPRISE" } });
+    Promise.resolve({
+      ok: true,
+      user: {
+        is_bot: false,
+        team_id: "EENTERPRISE",
+        enterprise_user: { teams: ["TWORKSPACE"] },
+      },
+    });
   let workspace: string | undefined;
   const directory: TeamDirectory = {
     load: (userId, workspaceId) => {
@@ -941,7 +951,10 @@ Deno.test("name-only creation and combined thread updates show current fields an
   await handleMessage({ ...event, text: "<@UBOT> task Review PRs" }, client, repo);
   const initial = [...repo.rows.values()][0];
   assert(initial.name === "Review PRs" && initial.assignees.length === 0);
-  assert(initial.viewPerms?.join() === "all" && initial.editPerms?.join() === "UHUMAN");
+  assert(
+    initial.viewPerms?.join() === "all" && initial.editPerms?.length === 0 &&
+      initial.owners?.join() === "UHUMAN",
+  );
   assert(
     !initial.completed && initial.description === "" && initial.links.length === 0 &&
       initial.priority === null && initial.dueDate === null,
@@ -1232,7 +1245,7 @@ Deno.test("failed assignment notifications keep the saved task and retries deliv
       : send(args);
   const command = {
     ...event,
-    text: "<@UBOT> task Notify owners assign <@UALICE> <@UJAMES>",
+    text: '<@UBOT> task "Notify owners" assign <@UALICE> <@UJAMES>',
   };
   await handleMessage(command, client, repo);
   assert(repo.rows.size === 1 && repo.writes === 1);
@@ -1303,7 +1316,8 @@ Deno.test("thread deletion hides the task and delayed command replays cannot res
   );
   assert(posts.at(-1)!.thread_ts === event.message_ts);
   await handleMessage(deletion, client, repo);
-  assert(repo.writes === 2 && posts.at(-1)!.text.includes("No task available"));
+  assert(repo.writes === 2 && posts.at(-1)!.text.includes("Deleted by"));
+  assert(repo.rows.get(task.id)?.deleted, "Retrying deletion must retain the tombstone");
   await handleMessage(create, client, repo);
   assert(repo.writes === 2 && posts.at(-1)!.text.includes("has been deleted"));
   await handleMessage({ ...event, text: "<@UBOT> ls" }, client, repo);
@@ -1672,7 +1686,7 @@ Deno.test("perms match snapshots viewers and later view changes leave editors un
   const matched = [...repo.rows.values()][0];
   assert(
     matched.viewPerms?.join() === "UHUMAN,UJAMES" &&
-      matched.editPerms?.join() === "UHUMAN,UJAMES",
+      matched.editPerms?.join() === "UJAMES",
   );
   await handleMessage(
     {
@@ -1687,7 +1701,7 @@ Deno.test("perms match snapshots viewers and later view changes leave editors un
   const changed = [...repo.rows.values()][0];
   assert(
     changed.viewPerms?.join() === "UHUMAN,UALICE" &&
-      changed.editPerms?.join() === "UHUMAN,UJAMES",
+      changed.editPerms?.join() === "UJAMES",
   );
   await handleMessage(
     {

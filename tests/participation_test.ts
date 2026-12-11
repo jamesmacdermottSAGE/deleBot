@@ -282,7 +282,7 @@ Deno.test("completion and deletion requests notify access principals without cha
   assert(!completion.task.completed && !completion.task.deleted);
   assert(
     completion.task.participation?.deliveryEvents[completion.requestId].recipients
-      .join() === "UADMIN,SADMINS",
+      .join() === "UCREATOR,UADMIN,SADMINS",
   );
   const deletion = await requestTaskAction(
     completion.task,
@@ -450,21 +450,21 @@ Deno.test("approved deletion leaves a durable tombstone and cancels obsolete req
   );
 });
 
-Deno.test("requests fail closed when no access holder exists or identity does not match", async () => {
+Deno.test("requests route to owners with empty additional Access and reject mismatched identities", async () => {
   const { repo, task } = await fixture();
-  const writes = repo.writes;
   repo.rows.set(task.id, { ...task, editPerms: [] });
-  await rejected(
-    () =>
-      requestTaskAction(
-        { ...task, editPerms: [] },
-        "complete",
-        context("UBOB", "2.1"),
-        repo,
-        access("UBOB"),
-      ),
-    TaskCommandError,
+  const requested = await requestTaskAction(
+    { ...task, editPerms: [] },
+    "complete",
+    context("UBOB", "2.1"),
+    repo,
+    access("UBOB"),
   );
+  assert(
+    requested.task.participation?.deliveryEvents[requested.requestId].recipients
+      .join() === "UCREATOR",
+  );
+  const writes = repo.writes;
   await rejected(
     () =>
       requestTaskAction(task, "delete", context("UBOB", "2.1"), repo, access("UCAROL")),

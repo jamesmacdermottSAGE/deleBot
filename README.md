@@ -27,31 +27,41 @@ delete
 Select real Slack mentions. Use `teams` to find team handles, `?` for brief help,
 `task ?` for all commands, and `ls ?` for list filters. `space` (or `clear`) sends a tall blank DM.
 
-- Access starts with the creator. `access @person @team` adds Access holders;
+- The creator starts as a task owner; additional Access starts empty. Owners always
+  have management rights, subject to the separate viewing policy. `owner @person`
+  adds owners; `edit owner @person` transfers ownership. Only owners can change this
+  field, and at least one owner must remain. Owners are omitted from additional Access.
+  `access @person @team` adds Access holders;
   `edit access @person` replaces them; `access all` allows everyone with visibility.
-- The creator, accepted owner, accepted collaborators and Access holders can edit
+- Task owners, accepted assignees, accepted collaborators and Access holders can edit
   details. `block FIELD` restricts that field to Access holders, who can also unblock it.
   `requests FIELD` makes a field request-only: edits from people without Access need
   approval. `remove requests FIELD` removes that restriction; `remove requests` removes
   all request-only restrictions. Restriction changes are confirmed to their editor only.
+  `block all`, `requests all`, `unblock all` and `remove requests all` apply to every field.
   Blocked fields stay visible.
 - `due tomorrow`, `due 3 days` and weekday names resolve to London calendar dates;
   other due-date text remains unchanged. `*` denotes a blocked field,
   `**` a request-only field, and `||` separates related task trees.
-- Completion, reopening and deletion require Access. Others send approval requests.
-  Accepted owners can invite collaborators without Access. `viewPerms` controls visibility.
+- Completion, reopening and deletion require ownership or additional Access. Others
+  send approval requests. Accepted assignees can invite collaborators without Access.
+  `viewPerms` controls visibility. Field-change requests support **Reject with reason…**,
+  and identical pending proposals reuse their original confirmation.
 - `close` withdraws your open action, field-change and collaboration requests across
   visible tasks. Recipients' pending request messages are removed, and your confirmations
   show withdrawal. Accepted collaborations and assignments remain.
 - `phase In testing` records the current phase (up to 200 characters). Completion sets
   it to `Complete`; reopening clears that automatic value. `git` and `github` edit the
-  same link field. Editing keywords ignore case. Bots cannot receive tasks.
+  same link field. Editing keywords ignore case. Recipients must be active human
+  workspace members; bots, Slack system/security accounts and external users are refused.
 - Invitations offer Accept, Reject and Delegate. Rejections unwind delegation branches;
   the creator gets Accept/Delete/Delegate when all branches return. Request rejection
   takes one click; use **Reject with reason…** to add an explanation.
-- Cards update in place. Deletions and amendments also send top-level DMs to known
-  participants who remain involved and can still see the task. Existing deletion
-  notices update in place. Amendment notices use 📝 and name the editor to other users.
+- Cards update in place. Ordinary amendment DMs go to current task owners and accepted
+  assignees who can still see the task. Replaced assignees receive one unassignment
+  message and no later amendment DMs. Existing assignees are told about added invitations
+  and get a fellow-assignee message when the new person accepts. Access-grant notices
+  and request decisions remain separate. Amendment notices use 📝 and name the editor.
   Priority 1 displays ❗❗; priority 2 displays ❗.
   Pending assignees receive invitations and refreshed cards; amendment DMs begin after
   acceptance. Task sections are sent fully expanded. Top-level DM messages have borders;
@@ -89,15 +99,19 @@ If workflow activity shows `event_dispatch_failed` before command handling start
 restart the local app and inspect `slack activity`; that log alone does not establish
 why event delivery failed.
 
-**Development reset:** `delete all` permanently clears tasks, assignment records,
-conversation selections and tracked cards, bypassing task Access. Anyone who can message
-this development bot can run it. Requests close before records are removed. Existing
-task messages are updated or removed; cleanup failures retain records for retrying
-`delete all`. A regular deletion keeps a deleted record, so stale controls cannot change
-the task. If message cleanup fails, retry `delete` in that task's thread.
+**Delete a task:** reply `delete` in its thread or send `123 delete`. Task owners
+and users with Access may delete it; other viewers send a deletion request for
+approval. Cards change to deletion summaries and pending controls close. Cleanup
+uses a saved checkpoint; reply `delete` in the task or cleanup message's thread,
+or repeat `123 delete`, to retry an interrupted cleanup. Other tasks are kept.
+Private-task deletion confirmations stay in DMs.
+
+Bulk deletion has been removed. Old reset checkpoints and queued callbacks are
+ignored and cannot block task creation. Restart `slack run` after updating to stop
+any old execution still running the previous code. No datastore edits are needed.
 
 Tests use fake Slack clients and do not send live messages. Task operations are
 serialized within one running instance; separate workflow instances can still race.
 Slack sends and datastore writes are separate operations, so interrupted deliveries
-may require retrying. Reset uses Slack's [bulk deletion API](https://docs.slack.dev/reference/methods/apps.datastore.bulkDelete/)
-and retries partial failures.
+may require retrying. Single-task cleanup uses bounded background batches and
+retains task tombstones so stale controls cannot revive deleted tasks.

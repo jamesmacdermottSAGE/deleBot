@@ -57,7 +57,6 @@ Deno.test("DM list threads and the latest single-task conversation support done 
       repository,
       teamDirectory,
       undefined,
-      undefined,
       contexts,
     );
     await handleMessage(
@@ -70,7 +69,6 @@ Deno.test("DM list threads and the latest single-task conversation support done 
       client,
       repository,
       teamDirectory,
-      undefined,
       undefined,
       contexts,
     );
@@ -99,7 +97,6 @@ Deno.test("DM list threads and the latest single-task conversation support done 
       repository,
       teamDirectory,
       undefined,
-      undefined,
       contexts,
     );
     await handleMessage(
@@ -107,7 +104,6 @@ Deno.test("DM list threads and the latest single-task conversation support done 
       client,
       repository,
       teamDirectory,
-      undefined,
       undefined,
       contexts,
     );
@@ -122,7 +118,6 @@ Deno.test("DM list threads and the latest single-task conversation support done 
       repository,
       teamDirectory,
       undefined,
-      undefined,
       contexts,
     );
     assert([...repository.rows.values()].filter((item) => item.completed).length === 2);
@@ -133,7 +128,6 @@ Deno.test("DM list threads and the latest single-task conversation support done 
       repository,
       teamDirectory,
       undefined,
-      undefined,
       contexts,
     );
     assert(posts.at(-1)!.includes("no longer available"));
@@ -142,7 +136,6 @@ Deno.test("DM list threads and the latest single-task conversation support done 
       client,
       repository,
       teamDirectory,
-      undefined,
       undefined,
       contexts,
     );

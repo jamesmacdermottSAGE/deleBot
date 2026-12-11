@@ -1,8 +1,7 @@
-import { TaskLockTimeoutError, withKeyLock } from "../tasks/mutation.ts";
+import { TaskLockTimeoutError } from "../tasks/mutation.ts";
 import { changesOnlyRestrictions, describeTaskChanges } from "./task_changes.ts";
 import { validateHumanRecipients } from "./recipients.ts";
 import { deliveryFailureText, storageFailureText } from "./errors.ts";
-import { deletedTask } from "../tasks/lifecycle.ts";
 import { delegationEndpoint } from "./delegation_dispatch.ts";
 import {
   assignmentViewClosedHandler,
@@ -12,9 +11,15 @@ import {
 } from "./actions.ts";
 import type { AssignmentSubmission } from "./actions.ts";
 import { DefineFunction, Schema, SlackFunction } from "deno-slack-sdk/mod.ts";
-import { resetTaskDatabase } from "../tasks/reset.ts";
+import {
+  maintenanceDependencies,
+  type MessageMaintenance,
+  messageMaintenance,
+  runMaintenance,
+} from "./maintenance.ts";
 import { taskAccessLoader } from "./access_context.ts";
 import { canManageTask, taskReferencedTeamIds } from "../tasks/access.ts";
+import { taskOwners } from "../tasks/access.ts";
 import {
   closeTaskRequests,
   inviteCollaborators,
@@ -75,7 +80,7 @@ async function resolveDmTarget(
       return task;
     }
   }
-  return await resolveTaskForUpdate(number, context, repository, access);
+  return await resolveTaskForUpdate(number, context, repository, access, allowDeleted);
 }
 import {
   parseTaskCommand,
@@ -198,11 +203,9 @@ export async function handleMessage(
     store: NotificationStore;
     context?: NotificationContext;
   },
-  resetDatabase?: (
-    userId: string,
-  ) => Promise<{ tasks: number; notifications: number; pending?: number }>,
   dmContexts?: DmContexts,
   displays?: TaskDisplays,
+  maintenance?: MessageMaintenance,
 ): Promise<MessageResult> {
   const ignored = { outputs: { ignored: true } };
   if (event.bot_id || event.subtype || !event.user_id || !event.message_ts) {
@@ -286,24 +289,6 @@ export async function handleMessage(
     replies = [
       isDm ? "⠀\n".repeat(160) + "⠀" : "Use `space` in your direct message with DeleBot.",
     ];
-  } else if (command.kind === "reset") {
-    if (!resetDatabase) {
-      replies = ["Database reset is not configured."];
-    } else {
-      try {
-        const result = await resetDatabase(event.user_id);
-        shownTaskIds = [];
-        replies = [
-          result.pending
-            ? `Could not finish resetting ${result.pending} task(s). Records were kept for a safe retry. Run delete all again.`
-            : `Deleted ${result.tasks} task records and cleared ${result.notifications} assignment records. Open task cards and requests were updated.`,
-        ];
-      } catch {
-        replies = [
-          "The database reset could not be completed. Some records may have been deleted; run delete all again to finish.",
-        ];
-      }
-    }
   } else if (command.kind === "close") {
     if (!repository || !teamDirectory || !notifications) {
       replies = ["Request withdrawal is not configured."];
@@ -555,6 +540,7 @@ export async function handleMessage(
             ? target
             : await deleteTask(target, context, repository, access);
           privateReply = !isDm && !isPublicTask(target);
+          if (maintenance) return await maintenance.delete(changedTask, context);
           replies = [
             `🗑️ ${taskTitle(target)} Deleted by <@${
               changedTask.deletedBy ?? event.user_id
@@ -584,10 +570,24 @@ export async function handleMessage(
         }
         updateNotice = replies[0];
       } else {
-        let task;
+        let task: Task;
         let acknowledgement: string;
+        const checkRecipients = async (targets: string[]) => {
+          if (targets.some((id) => /^[UW]/.test(id))) {
+            workspaceId ??= await resolveWorkspace(
+              client,
+              event.channel_id,
+              sender.user!,
+            );
+            replyWorkspaceId = workspaceId;
+          }
+          await validateHumanRecipients(client, targets, workspaceId);
+        };
         if (command.kind === "create") {
-          await validateHumanRecipients(client, command.patch.assignees ?? []);
+          await checkRecipients([
+            ...command.patch.assignees ?? [],
+            ...command.patch.owners ?? [],
+          ]);
           const result = await createTask(
             {
               name: command.name,
@@ -621,10 +621,14 @@ export async function handleMessage(
           );
           identifiedTask = target;
           shownTaskIds = [target.id];
-          await validateHumanRecipients(
-            client,
+          await checkRecipients(
             command.kind === "update"
-              ? [...command.patch.assignees ?? [], ...command.patch.set?.assignees ?? []]
+              ? [
+                ...command.patch.assignees ?? [],
+                ...command.patch.set?.assignees ?? [],
+                ...command.patch.owners ?? [],
+                ...command.patch.set?.owners ?? [],
+              ]
               : command.kind === "response"
               ? command.decision.assignees ?? []
               : command.kind === "collaborate"
@@ -755,7 +759,10 @@ export async function handleMessage(
             requestConfirmationId = result.requestId;
           }
           if (needsFieldApproval) {
-            fieldConfirmationId = mutationKey(context);
+            fieldConfirmationId =
+              "fieldRequestId" in result && typeof result.fieldRequestId === "string"
+                ? result.fieldRequestId
+                : mutationKey(context);
             acknowledgement = "Field change requested; awaiting Access approval";
           }
           if (command.kind === "approval-response") {
@@ -790,6 +797,25 @@ export async function handleMessage(
               ? "Assignment delegated"
               : "Assignment rejected";
           }
+          if (command.kind === "update") {
+            const alreadyOwners = [
+              ...command.patch.editPerms ?? [],
+              ...command.patch.set?.editPerms ?? [],
+            ].map((id) => id === "me" ? event.user_id : id).filter((id) =>
+              taskOwners(task).includes(id)
+            );
+            if (alreadyOwners.length) {
+              acknowledgement = `${
+                acknowledgement === "No fields changed" ? "" : acknowledgement + ". "
+              }${[...new Set(alreadyOwners)].map((id) => `<@${id}>`).join(", ")} ${
+                alreadyOwners.length === 1 ? "is" : "are"
+              } already a task owner; Access is automatic`;
+            }
+          }
+        }
+        if (task.deleted && maintenance) {
+          privateReply = !isDm && !isPublicTask(task);
+          return await maintenance.delete(task, context);
         }
         const stillVisible = canAccessTask(task, access);
         const shortReply = command.kind !== "create";
@@ -805,6 +831,11 @@ export async function handleMessage(
                 ? requestStatusText(
                   task,
                   task.participation!.requests[requestConfirmationId],
+                )
+                : fieldConfirmationId
+                ? fieldRequestStatusText(
+                  task,
+                  task.participation!.fieldRequests![fieldConfirmationId],
                 )
                 : `${
                   (command.kind === "approval-response" && !command.approve) ||
@@ -955,7 +986,7 @@ export async function handleMessage(
       for (const task of changedTask ? [changedTask] : listedTasks) {
         failed += await displays.refresh(
           task,
-          updateNotice && !requestConfirmationId &&
+          updateNotice && !requestConfirmationId && !fieldConfirmationId &&
             (task.deleted ||
               ![
                 "collaborate",
@@ -972,6 +1003,11 @@ export async function handleMessage(
               preserveCreationThread: command.kind === "response" &&
                 command.decision.kind === "reject",
               directMessage: !!task.deleted || command.kind === "update",
+              before: identifiedTask,
+              acceptedUserId:
+                command.kind === "response" && command.decision.kind === "accept"
+                  ? event.user_id
+                  : undefined,
               actorId: event.user_id,
               accessGrantedTo: command.kind === "update" && identifiedTask &&
                   (command.patch.editPerms !== undefined ||
@@ -1059,6 +1095,10 @@ export async function handleMessage(
       existingReply = participation.requests[requestConfirmationId]?.confirmations?.find((
         message,
       ) => message.userId === event.user_id);
+    }
+    if (fieldConfirmationId) {
+      existingReply = participation.fieldRequests?.[fieldConfirmationId]?.confirmations
+        ?.find((message) => message.userId === event.user_id);
     }
     if (command.kind === "collaborate") {
       existingReply = Object.values(participation.deliveryEvents).findLast((delivery) =>
@@ -1407,6 +1447,19 @@ export default SlackFunction(MessageFunction, async ({ inputs, client, event }) 
   try {
     if (inputs.delegation_submission) {
       const payload = JSON.parse(inputs.delegation_submission);
+      if (payload?.kind === "maintenance") {
+        if (
+          typeof payload.jobId !== "string" || typeof payload.nonce !== "string" ||
+          !Number.isSafeInteger(payload.revision)
+        ) return { error: "Invalid cleanup continuation." };
+        await runMaintenance(
+          payload,
+          inputs.user_id,
+          inputs.channel_id,
+          maintenanceDependencies(client),
+        );
+        return { outputs: { ignored: false } };
+      }
       const dependencies = productionDependencies(client);
       dependencies.deliveryExecutionId = event.function_execution_id;
       let result;
@@ -1426,6 +1479,7 @@ export default SlackFunction(MessageFunction, async ({ inputs, client, event }) 
           notificationStore: dependencies.store,
           deliveryExecutionId: event.function_execution_id,
           rememberTask: dependencies.rememberTask,
+          queueDeletion: dependencies.queueDeletion,
         });
         if (!response.ok && response.error) {
           await client.chat.postEphemeral({
@@ -1486,22 +1540,9 @@ export default SlackFunction(MessageFunction, async ({ inputs, client, event }) 
         store: notificationStore,
         context: notificationContext,
       },
-      (userId) =>
-        resetTaskDatabase(
-          client,
-          (id) =>
-            prepareTaskReset(
-              id,
-              userId,
-              repository,
-              client,
-              notificationStore,
-              notificationContext,
-              displays,
-            ),
-        ),
       new SlackDmContexts(client),
       displays,
+      messageMaintenance(client),
     );
     if (result.interactive) return { completed: false };
     return "outputs" in result ? { outputs: result.outputs } : { error: result.error };
@@ -1558,63 +1599,4 @@ function uniqueRequest(task: Task, kind: "complete" | "incomplete" | "delete"): 
     throw new TaskCommandError("Choose a specific pending request using its request ID.");
   }
   return ids[0];
-}
-
-export async function prepareTaskReset(
-  id: string,
-  userId: string,
-  repository: TaskRepository,
-  client: ParticipationClient,
-  notificationStore: NotificationStore,
-  notificationContext: NotificationContext,
-  displays: TaskDisplays,
-): Promise<void> {
-  const deleted = await withKeyLock(id, async () => {
-    const current = await repository.findById(id);
-    if (!current) return null;
-    const next = deletedTask(current, current.deletedBy ?? userId);
-    if (JSON.stringify(next) !== JSON.stringify(current)) await repository.save(next);
-    return next;
-  });
-  if (!deleted) return;
-  let failures = 0;
-  if (deleted.participation) {
-    try {
-      const requests = await notifyParticipation(
-        deleted,
-        undefined,
-        client as ParticipationClient,
-        notificationContext,
-        repository,
-      );
-      failures += requests.failed.length;
-    } catch {
-      failures++;
-    }
-  }
-  try {
-    const assignments = await notifyTaskAssignments(
-      deleted,
-      undefined,
-      client as NotificationClient,
-      notificationStore,
-      notificationContext,
-    );
-    failures += assignments.failed.length;
-  } catch {
-    failures++;
-  }
-  try {
-    failures += await displays.refresh(deleted, {
-      eventKey: `delete-all:${deleted.id}`,
-      text: `${taskTitle(deleted)}\n\n🗑️ Deleted by <@${deleted.deletedBy ?? userId}>.`,
-      sourceChannel: deleted.channelId,
-      sourceThread: deleted.threadTs,
-      directMessage: true,
-      actorId: userId,
-    });
-  } catch {
-    failures++;
-  }
-  if (failures) throw new Error("Task deleted; some message cleanup needs retrying.");
 }

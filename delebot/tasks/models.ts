@@ -2,6 +2,7 @@ import type { TaskAssignmentTree } from "./assignment_tree.ts";
 import type { TaskParticipation } from "./participation.ts";
 export const TASK_FIELDS = [
   "name",
+  "owners",
   "assignees",
   "description",
   "phase",
@@ -22,6 +23,7 @@ export type Urgency = Priority;
 
 export interface TaskInput {
   name: string;
+  owners?: string[];
   links: string[];
   jiraLinks?: string[];
   githubLinks?: string[];

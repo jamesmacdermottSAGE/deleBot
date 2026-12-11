@@ -56,7 +56,10 @@ function fixture() {
     };
   } = {
     auth: { test: () => Promise.resolve({ ok: true, user_id: "UBOT" }) },
-    users: { info: () => Promise.resolve({ ok: true, user: { is_bot: false } }) },
+    users: {
+      info: () =>
+        Promise.resolve({ ok: true, user: { is_bot: false, team_id: "TWORKSPACE" } }),
+    },
     conversations: {
       info: () =>
         Promise.resolve({ ok: true, channel: { context_team_id: "TWORKSPACE" } }),
@@ -119,7 +122,6 @@ function fixture() {
           },
         },
       },
-      undefined,
       dmContexts,
     );
     assert("outputs" in result && !result.outputs.ignored, JSON.stringify(result));
@@ -210,16 +212,16 @@ Deno.test("access me adds the requester, edit access me replaces Access, and bot
   const f = fixture();
   const created = await f.command("UCREATOR", "task SelfAccess");
   await f.command("UCREATOR", "access me", created.message_ts);
-  assert(f.task().editPerms?.join() === "UCREATOR");
+  assert(f.task().editPerms?.length === 0 && f.task().owners?.join() === "UCREATOR");
   const reply = f.posts.at(-1)!;
   assert(
     reply.text.includes(`SelfAccess`) &&
-      reply.text.includes("No fields changed") && reply.text.length < 250,
+      reply.text.includes("already a task owner") && reply.text.length < 250,
   );
   await f.command("UCREATOR", "access <@UMANAGER>", reply.ts);
   assert(f.task().editPerms?.includes("UMANAGER"));
   await f.command("UCREATOR", "edit access me", reply.ts);
-  assert(f.task().editPerms?.join() === "UCREATOR");
+  assert(f.task().editPerms?.length === 0);
   await f.command("UCREATOR", "access", reply.ts);
   assert(
     f.posts.at(-1)!.text.length < 500 &&
@@ -245,7 +247,8 @@ Deno.test("access me cannot grant a pending assignee editing privileges", async 
 Deno.test("request rejections update requester confirmations and remain usable as task threads", async () => {
   for (const kind of ["complete", "delete"] as const) {
     const f = fixture();
-    const created = await f.command("UCREATOR", "task Approval access <@UMANAGER>");
+    const created = await f.command("UCREATOR", "task Approval assign me");
+    await f.command("UCREATOR", "edit owner <@UMANAGER>", created.message_ts);
     await f.command(
       "UCREATOR",
       kind === "complete" ? "done" : "delete",
@@ -275,7 +278,7 @@ Deno.test("request rejections update requester confirmations and remain usable a
     assert(!f.task().deleted && !f.task().completed);
     const originalId = f.task().id;
     await f.command("UCREATOR", "task Other");
-    await f.command("UCREATOR", "assign <@UBOB>", rejection.ts);
+    await f.command("UCREATOR", "edit assign <@UBOB>", rejection.ts);
     assert(f.repository.rows.get(originalId)!.assignees.join() === "UBOB");
     assert(
       [...f.repository.rows.values()].find((task) => task.name === "Other")!.assignees
@@ -287,7 +290,8 @@ Deno.test("request rejections update requester confirmations and remain usable a
 Deno.test("reject-request buttons update both named messages and preserve the requester's reply context", async () => {
   for (const kind of ["complete", "delete"] as const) {
     const f = fixture();
-    await f.command("UCREATOR", "task ButtonDecision access <@UMANAGER>");
+    const created = await f.command("UCREATOR", "task ButtonDecision assign me");
+    await f.command("UCREATOR", "edit owner <@UMANAGER>", created.message_ts);
     await f.command(
       "UCREATOR",
       `${f.task().number} ${kind === "complete" ? "done" : "delete"}`,
@@ -322,7 +326,7 @@ Deno.test("reject-request buttons update both named messages and preserve the re
       );
     }
     await f.command("UCREATOR", "task Other");
-    await f.command("UCREATOR", "assign <@UBOB>", confirmation.ts);
+    await f.command("UCREATOR", "edit assign <@UBOB>", confirmation.ts);
     assert(f.task().assignees.join() === "UBOB");
   }
 });

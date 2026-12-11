@@ -6,6 +6,7 @@ import {
   canManageTask,
   effectiveTaskViewPerms,
   isTaskAssignees,
+  taskOwners,
 } from "./access.ts";
 import { type Task, TASK_FIELDS, type TaskAccess, type TaskField } from "./models.ts";
 import type { TaskRepository } from "./repository.ts";
@@ -48,6 +49,7 @@ export interface TaskFieldRequest {
   eventKey: string;
   patch?: TaskPatch;
   resolvedBy?: string;
+  rejectionNote?: string;
   confirmations?: TaskMessageReference[];
 }
 
@@ -81,7 +83,11 @@ export interface TaskParticipation {
 }
 
 type ParticipatingTask = Task & { participation?: TaskParticipation };
-type MutationResult = { task: ParticipatingTask; updated: boolean };
+type MutationResult = {
+  task: ParticipatingTask;
+  updated: boolean;
+  fieldRequestId?: string;
+};
 
 const isUser = (value: unknown): value is string =>
   typeof value === "string" && /^[UW][A-Z0-9]+$/.test(value);
@@ -113,6 +119,8 @@ export function parseParticipation(value: unknown): TaskParticipation {
     ) throw new Error("Invalid task field request.");
     if (
       (entry.resolvedBy !== undefined && !isUser(entry.resolvedBy)) ||
+      (entry.rejectionNote !== undefined &&
+        (typeof entry.rejectionNote !== "string" || entry.rejectionNote.length > 2000)) ||
       (entry.patch !== undefined &&
         (!record(entry.patch) ||
           Object.keys(entry.patch).some((key) =>
@@ -365,7 +373,9 @@ async function respondToCollaborationUnlocked(
 export function taskActionApprovers(task: ParticipatingTask): string[] {
   const principals = task.editPerms ??
     effectiveTaskViewPerms({ ...task, viewPerms: undefined });
-  return isTaskAssignees(principals) ? [...new Set(principals)] : [];
+  return [
+    ...new Set([...taskOwners(task), ...(isTaskAssignees(principals) ? principals : [])]),
+  ];
 }
 
 async function requestTaskFieldsUnlocked(
@@ -377,7 +387,9 @@ async function requestTaskFieldsUnlocked(
   patch?: TaskPatch,
 ): Promise<MutationResult> {
   const key = authorizeViewer(task, context, access);
-  if (task.appliedEvents?.includes(key)) return { task, updated: false };
+  if (task.appliedEvents?.includes(key)) {
+    return { task, updated: false, fieldRequestId: key };
+  }
   if (canManageTask(task, access)) {
     throw new TaskCommandError(
       "You already have access to change these fields directly.",
@@ -392,7 +404,10 @@ async function requestTaskFieldsUnlocked(
   ) {
     throw new TaskCommandError("Request changes only to fields currently blocked.");
   }
-  const recipients = taskActionApprovers(task).filter((id) => id !== "all");
+  const recipients =
+    (requested.includes("owners") ? taskOwners(task) : taskActionApprovers(task)).filter((
+      id,
+    ) => id !== "all");
   if (!recipients.length) {
     throw new TaskCommandError(
       "No eligible access holders could be identified for this field request.",
@@ -402,9 +417,17 @@ async function requestTaskFieldsUnlocked(
   participation.fieldRequests ??= {};
   if (patch) {
     const resolve = <
-      T extends { assignees?: string[]; viewPerms?: string[]; editPerms?: string[] },
+      T extends {
+        assignees?: string[];
+        viewPerms?: string[];
+        editPerms?: string[];
+        owners?: string[];
+      },
     >(value: T): T => ({
       ...value,
+      ...(value.owners
+        ? { owners: value.owners.map((id) => id === "me" ? context.userId : id) }
+        : {}),
       ...(value.assignees
         ? { assignees: value.assignees.length ? value.assignees : [context.userId] }
         : {}),
@@ -417,6 +440,12 @@ async function requestTaskFieldsUnlocked(
     });
     patch = { ...resolve(patch), ...(patch.set ? { set: resolve(patch.set) } : {}) };
   }
+  const existing = Object.entries(participation.fieldRequests).find(([, request]) =>
+    request.requestedBy === context.userId && request.status === "pending" &&
+    [...request.fields].sort().join() === [...requested].sort().join() &&
+    JSON.stringify(request.patch) === JSON.stringify(patch)
+  );
+  if (existing) return { task, updated: false, fieldRequestId: existing[0] };
   participation.fieldRequests[key] = {
     requestedBy: context.userId,
     fields: requested,
@@ -431,7 +460,7 @@ async function requestTaskFieldsUnlocked(
     appliedEvents: [...task.appliedEvents ?? [], key],
   };
   await repository.save(next);
-  return { task: next, updated: true };
+  return { task: next, updated: true, fieldRequestId: key };
 }
 
 export async function requestTaskFields(
@@ -779,6 +808,7 @@ export async function respondToTaskFields(
   context: TaskContext,
   repository: TaskRepository,
   access: TaskAccess,
+  note?: string,
 ): Promise<MutationResult> {
   return await freshMutation(task, repository, async (current) => {
     authorizeViewer(current, context, access);
@@ -804,6 +834,7 @@ export async function respondToTaskFields(
     const resolved = next.participation!.fieldRequests![requestId];
     resolved.status = approve ? "approved" : "rejected";
     resolved.resolvedBy = context.userId;
+    if (!approve && note?.trim()) resolved.rejectionNote = validatedNote(note);
     await repository.save(next);
     return { task: next, updated: true };
   });

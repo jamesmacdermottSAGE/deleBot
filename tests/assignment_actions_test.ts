@@ -741,8 +741,9 @@ Deno.test("Slack's submitted rich-text modal payload delegates to a team and for
   );
 });
 
-Deno.test("creator-return Delete follows Access and requests approval without consuming the invitation", async () => {
-  const f = await fixture({ editPerms: ["UMANAGER"] });
+Deno.test("a returned creator without ownership follows Access and requests deletion approval", async () => {
+  const f = await fixture({ owners: ["UMANAGER"], editPerms: [] });
+  await f.repository.save({ ...f.task, owners: ["UMANAGER"], editPerms: [] });
   assert((await handleAssignmentAction(f.action(ASSIGNMENT_REJECT), f.dependencies)).ok);
   const deletion = f.action(ASSIGNMENT_RETURN_DELETE, "UCREATOR");
   assert((await handleAssignmentAction(deletion, f.dependencies)).ok);

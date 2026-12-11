@@ -35,10 +35,15 @@ export class MemoryTaskRepository implements TaskRepository {
     ]);
   }
 
-  findInThread(channelId: string, threadTs: string): Promise<Task[]> {
+  findInThread(
+    channelId: string,
+    threadTs: string,
+    includeDeleted = false,
+  ): Promise<Task[]> {
     return Promise.resolve(
       [...this.rows.values()].filter((task) =>
-        !task.deleted && task.channelId === channelId && task.threadTs === threadTs
+        (includeDeleted || !task.deleted) && task.channelId === channelId &&
+        task.threadTs === threadTs
       ),
     );
   }
@@ -63,9 +68,11 @@ export class MemoryTaskRepository implements TaskRepository {
     return Promise.resolve();
   }
 
-  list(access: TaskAccess): Promise<Task[]> {
+  list(access: TaskAccess, includeDeleted = false): Promise<Task[]> {
     return Promise.resolve(
-      [...this.rows.values()].filter((t) => canAccessTask(t, access)),
+      [...this.rows.values()].filter((t) =>
+        canAccessTask(includeDeleted ? { ...t, deleted: false } : t, access)
+      ),
     );
   }
 }

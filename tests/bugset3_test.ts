@@ -9,10 +9,10 @@ import { recipientMentions } from "../delebot/slack/delegation_input.ts";
 import { assert } from "./task_fixtures.ts";
 import { slackFixture as fixture } from "./slack_fixture.ts";
 
-Deno.test("creator-only Access routes completion requests once and updates both original messages", async () => {
+Deno.test("creator ownership routes completion requests once and updates both original messages", async () => {
   const f = fixture();
   await f.command("UCREATOR", "task Approval assign <@UALICE> <@UBOB>");
-  assert(f.task().editPerms?.join() === "UCREATOR");
+  assert(f.task().owners?.join() === "UCREATOR" && f.task().editPerms?.length === 0);
   assert((await f.assignment("UALICE", ASSIGNMENT_ACCEPT)).ok);
   const accepted = f.updates.findLast((post) => post.channel === "DUALICE")!;
   assert(

@@ -4,6 +4,7 @@ import { TASK_FIELDS, type TaskField } from "./models.ts";
 export type Priority = 1 | 2 | 3 | 4 | 5;
 export interface TaskSet {
   name?: string;
+  owners?: string[];
   assignees?: string[];
   description?: string;
   phase?: string;
@@ -16,8 +17,9 @@ export interface TaskSet {
   viewPerms?: string[];
   editPerms?: string[];
 }
-export type ClearField = Exclude<keyof TaskSet, "name">;
+export type ClearField = Exclude<keyof TaskSet, "name" | "owners">;
 export interface TaskPatch {
+  owners?: string[];
   assignees?: string[];
   description?: string;
   phase?: string;
@@ -43,19 +45,20 @@ export const TASK_CREATE_USAGE = [
   "💬 *Create:* `task Name` in your DM with DeleBot; no bot mention needed. In a channel, start with @DeleBot. A name is required; other fields are optional and tasks start unassigned. Example: `task Review PRs assign @person @team p 1 due 6/11/26`.",
   "*Fields:* `assign @person @team`, `desc text`, `phase In testing`, `p 1` (highest) through `p 5`, `due 6/11/26` (day/month/year) relative phrases such as `due tomorrow` / `due 3 days`, or custom text, `link https://…`, `jira https://…`, `git https://…` (or `github https://…`), and `access @person @team` or `access all`. Edit keywords ignore case. Completion automatically sets Phase to Complete.",
   "*Assignments:* `assign @person @team` adds assignees, `assign me` (or `assign -`) assigns yourself and accepts automatically; assigning your own team stays pending, and `assign all` replaces specific assignees with everyone. Select people from Slack's @ menu; type `teams` to find team handles you can type directly. Assigning a team sends each current member who can view the task an invitation DM; overlapping recipients receive one invitation per assignment event. Assigning all does not send invitations to everyone.",
-  "*Respond and delegate:* reply with `accept`, `reject`, `delegate @person @team`, or use the Accept / Reject / Delegate buttons. A number also works, e.g. `123 accept`. Assignment status: ⏳ pending, ✅ accepted, ❌ rejected, ↪️ delegated. Delegation changes only your branch; siblings stay pending. A squad snapshots its members when invited and returns only after every member's branch rejects. Returns unwind one delegator at a time; the creator receives a distinct return message with Accept / Delete / Delegate choices. One acceptance selects an owner within that invitation round and closes its competing invitations. Adding recipients later retains accepted owners. Other people cannot claim an owned task. Access holders can reassign it; only the owner can delegate its branch further.",
+  "*Respond and delegate:* reply with `accept`, `reject`, `delegate @person @team`, or use the Accept / Reject / Delegate buttons. A number also works, e.g. `123 accept`. Assignment status: ⏳ pending, ✅ accepted, ❌ rejected, ↪️ delegated. Delegation changes only your branch; siblings stay pending. A squad snapshots its members when invited and returns only after every member's branch rejects. Returns unwind one delegator at a time; the creator receives a distinct return message with Accept / Delete / Delegate choices. One acceptance selects an assignee within that invitation round and closes its competing invitations. Adding recipients later retains accepted assignees. Other people cannot claim an accepted assignment. Task owners and Access holders can change assignments; an assignee delegates their own branch.",
   "Links, Jira links and GitHub links are separate fields. Repeat a field to add links. `edit jira https://…` replaces that field; `delete jira github` clears those fields.",
   '*Replace:* `edit name "New name"`, `edit assign @person`, `edit due 10/11/26 p 2 desc "New text"`, `edit access @team`, or `edit completed no` to reopen.',
   "*Clear:* `delete due p desc` clears only those fields. `delete` alone deletes the task. A task must keep its name.",
   "*Delegate dialog:* select people and teams from the pickers; at least one recipient is required (up to 20). The optional note is sent with their invitations and omitted when blank.",
   "*Space:* `space` (or `clear`) prints a large visual separator in your DM.",
-  "*Block and request fields:* `block p due desc` restricts those fields to Access holders; `unblock p` removes a restriction. `requests link due` sets fields to request-only. Edits from users without Access send a proposal for Access holders to approve or reject. `remove requests link` removes that restriction; `remove requests` removes all request-only restrictions. Blocked fields stay visible. Restriction changes are confirmed only to their editor.",
+  "*Block and request fields:* `block all` blocks every field; `requests all` makes every field request-only. `unblock all` and `remove requests all` remove those restrictions. `block p due desc` restricts those fields to Access holders; `unblock p` removes a restriction. `requests link due` sets fields to request-only. Edits from users without Access send a proposal for Access holders to approve or reject. `remove requests link` removes that restriction; `remove requests` removes all request-only restrictions. Blocked fields stay visible. Restriction changes are confirmed only to their editor.",
   "*Complete:* `complete` completes a task. `incomplete` (or `reopen`) requests reopening it when you lack Access. Reply in the task's thread or specify its number, e.g. `123 complete`. Bare complete also works after selecting a single task; if several tasks were shown, use a thread or number. Numbers are automatic and non-consecutive.",
-  "*Access:* `access me` adds yourself; `edit access me` replaces Access with yourself. `access @person @team` adds people allowed to complete or delete the task; `edit access @person` replaces that policy. Access starts with the creator only. Use `access all` for everyone. The creator, accepted assignee, accepted collaborators, and anyone with Access can edit task details. Access changes additionally require being the creator or a current Access holder. A viewer without Access using complete, incomplete, or delete sends a request to access holders; they approve/decline using its buttons, or `approve complete`, `approve incomplete`, `approve delete`, or the matching `deny` command in the task thread. Add an optional explanation, e.g. `deny reopen More testing is needed`. `viewPerms` separately controls visibility; assignments never grant private viewing permission.",
-  "*Collaborate:* the accepted owner can use `collab @person` to send a separate collaboration invitation. Recipients use its buttons or `collab accept` / `collab reject` in the task thread. `ls collab` lists accepted collaborations; collaborators are not assignees.",
+  "*Access:* `access me` adds yourself; `edit access me` replaces Access with yourself. `access @person @team` adds people allowed to complete or delete the task; `edit access @person` replaces that policy. The creator starts as a task owner; additional Access starts empty. Task owners always have management rights and are omitted from Access. Use `access all` for everyone. Task owners, accepted assignees, accepted collaborators, and anyone with Access can edit task details. Access changes require ownership or current Access. A viewer without ownership or Access using complete, incomplete, or delete sends a request to owners and Access holders; they approve/decline using its buttons, or `approve complete`, `approve incomplete`, `approve delete`, or the matching `deny` command in the task thread. Add an optional explanation, e.g. `deny reopen More testing is needed`. `viewPerms` separately controls visibility; assignments never grant private viewing permission.",
+  "*Owners:* `owner @person` adds task owners; `edit owner @person` replaces them. Only current owners can change ownership, and at least one owner must remain. `owner me` selects yourself. Owners and additional Access holders can complete, reopen and delete tasks, subject to viewing permission.",
+  "*Collaborate:* an accepted assignee can use `collab @person` to send a separate collaboration invitation. Recipients use its buttons or `collab accept` / `collab reject` in the task thread. `ls collab` lists accepted collaborations; collaborators are not assignees.",
   "*Withdraw requests:* `close` withdraws all your open completion, reopening, deletion, field-change and collaboration requests across tasks you can view. It removes pending request messages from recipients and updates your confirmations. Accepted collaborations and task assignments are kept. Bots cannot receive assignments or delegation.",
   "*List:* `ls me` includes your direct and current team assignments; `ls @person` shows direct assignments and `ls @team` shows team assignments. Each task arrives as a separate DM message. Reply to its thread to update it. Run `ls ?` for all filters or `?` for a brief introduction.",
-  "Quote names and descriptions containing field words. In a new task use fields directly instead of edit. New assignees who can access the task receive an invitation DM. Temporary development reset: `delete all` clears every saved task and assignment record.",
+  "Quote names and descriptions containing field words. In a new task use fields directly instead of edit. New assignees who can access the task receive an invitation DM.",
   "*Flow notation:* `*` blocks a field, `**` marks a request-only field, and `||` separates task trees that remain related.",
 ].join("\n\n");
 
@@ -74,7 +77,6 @@ export type TaskCommand =
     decision: { kind: "accept" | "reject" | "delegate"; assignees?: string[] };
   }
   | { kind: "print"; number?: number }
-  | { kind: "reset" }
   | { kind: "close" }
   | { kind: "space" }
   | { kind: "collaborate"; number?: number; users: string[] }
@@ -189,6 +191,7 @@ interface Token {
 }
 type Field =
   | "assign"
+  | "owners"
   | "describe"
   | "phase"
   | "priority"
@@ -293,6 +296,7 @@ function operationAt(
   const token = tokens[index];
   if (!token || token.quoted) return undefined;
   const word = token.value.toLowerCase();
+  if (word === "owner" || word === "owners") return { field: "owners", size: 1 };
   if (["assign", "assignee", "assignees"].includes(word)) {
     return { field: "assign", size: 1 };
   }
@@ -408,6 +412,7 @@ function parsePatch(tokens: Token[], start: number): TaskPatch | string {
     }
     const keys: Partial<Record<Field, keyof TaskSet>> = {
       assign: "assignees",
+      owners: "owners",
       describe: "description",
       phase: "phase",
       priority: "priority",
@@ -428,6 +433,17 @@ function parsePatch(tokens: Token[], start: number): TaskPatch | string {
     }
     const target: TaskSet = replacing && key ? patch.set ??= {} : patch;
     switch (operation.field) {
+      case "owners": {
+        const owners = parseAssignees(value, true);
+        if (
+          !owners?.length || owners.length > 20 ||
+          owners.some((id) => id !== "me" && !/^[UW]/.test(id))
+        ) {
+          return "Choose one or more people as task owners, or use owner me. A task must keep at least one owner.";
+        }
+        target.owners = [...new Set([...target.owners ?? [], ...owners])];
+        break;
+      }
       case "phase": {
         if (!value || value.length > 200) {
           return "Use a phase of 1–200 characters, e.g. phase In testing.";
@@ -849,7 +865,11 @@ export function parseTaskCommand(text: string): TaskCommand {
         : {}),
     };
   }
-  if (/^delete\s+all$/i.test(command)) return { kind: "reset" };
+  if (/^(?:[0-9]+\s+)?delete\s+all(?:\s|$)/i.test(command)) {
+    return invalid(
+      "Bulk deletion has been removed. Use delete in a task thread or 123 delete to delete one task.",
+    );
+  }
   const fieldRequest = /^(?:(\d+)\s+)?(requests|remove\s+requests)(?:\s+([\s\S]+))?$/i
     .exec(
       command,
@@ -859,6 +879,8 @@ export function parseTaskCommand(text: string): TaskCommand {
     if (fieldRequest[1] && !number) return invalid("Use a valid task number.");
     const aliases: Record<string, TaskField> = {
       name: "name",
+      owner: "owners",
+      owners: "owners",
       assign: "assignees",
       assignee: "assignees",
       assignees: "assignees",
@@ -885,9 +907,10 @@ export function parseTaskCommand(text: string): TaskCommand {
     };
     const removing = /^remove\s+requests$/i.test(fieldRequest[2]);
     const words = (fieldRequest[3] ?? "").trim().split(/[\s,]+/).filter(Boolean);
-    const fields = removing && !words.length
-      ? [...TASK_FIELDS]
-      : words.map((word) => aliases[word.toLowerCase()]);
+    const fields =
+      (removing && !words.length) || (words.length === 1 && /^all$/i.test(words[0]))
+        ? [...TASK_FIELDS]
+        : words.map((word) => aliases[word.toLowerCase()]);
     if (!fields.length || fields.some((field) => !field)) {
       return invalid("Choose fields to request, e.g. requests link due.");
     }
@@ -907,6 +930,8 @@ export function parseTaskCommand(text: string): TaskCommand {
     if (blocking[1] && !number) return invalid("Use a valid task number.");
     const aliases: Record<string, TaskField> = {
       assign: "assignees",
+      owner: "owners",
+      owners: "owners",
       assignee: "assignees",
       desc: "description",
       describe: "description",
@@ -923,10 +948,12 @@ export function parseTaskCommand(text: string): TaskCommand {
       viewperms: "viewPerms",
       editperms: "editPerms",
     };
-    const fields = (blocking[3] ?? "").trim().split(/[\s,]+/).map((word) =>
-      aliases[word.toLowerCase()] ??
-        TASK_FIELDS.find((field) => field.toLowerCase() === word.toLowerCase())
-    );
+    const fields = /^all$/i.test((blocking[3] ?? "").trim())
+      ? [...TASK_FIELDS]
+      : (blocking[3] ?? "").trim().split(/[\s,]+/).map((word) =>
+        aliases[word.toLowerCase()] ??
+          TASK_FIELDS.find((field) => field.toLowerCase() === word.toLowerCase())
+      );
     if (!fields.length || fields.some((field) => !field)) {
       return invalid("Choose task fields, e.g. block p due desc, or unblock p.");
     }

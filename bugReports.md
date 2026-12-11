@@ -125,3 +125,163 @@ delegating to DeleBot or Slackbot; both should be refused. Finally, on disposabl
 development tasks only, test `delete` and `delete all`, checking the original cards
 and open requests in both accounts. Live Slack rendering and delivery remain to be
 verified with this smoke test.
+
+## Current deletion behavior
+
+The development `delete all` command has been removed at the user's request.
+Historical reset implementation/testing notes below describe retired behavior.
+Task creation no longer reads reset state, and callbacks queued by an old reset
+are ignored before reading any datastore or dispatching more work. The reset
+implementation, reset handler, creation lock and reset-specific tests are removed.
+
+Regular `delete` retains ownership/Access checks and deletion approval requests.
+Cleanup is scoped to the selected task and never physically purges task records.
+Interrupted deletion can be retried by number or from the cleanup message's thread.
+Numeric retry can look up the saved tombstone without restoring its editability or
+showing it in normal lists. Number lookup parses only matching task records, so an
+unrelated corrupt historical task cannot prevent retrying a deletion.
+
+Regression checks cover inactive/corrupt reset checkpoints during creation,
+retired callbacks carrying pending task-removal batches, disabled bulk commands,
+regular deletion/retry using a real serialized repository, unrelated tasks and
+metadata, private viewing, approval/rejection outcomes, returned-task Delete,
+legacy cards and stale controls. Only simulated clients were used; live Slack
+latency and delivery need verification after restarting the local app.
+
+Verification after removing reset: **523 tests passed**, including single-task
+deletion, creator-return Delete buttons, approved/rejected deletion requests,
+numeric/thread retries, stale reset callbacks and creation with old reset state.
+Type checking, lint, source/test formatting and Git whitespace checks pass. The
+obsolete reset tests were removed or converted to single-task deletion checks.
+
+## Bug set 8 fixes (historical reset notes)
+
+Implemented 11 December 2026. These changes supersede the earlier reports' default
+Access and synchronous cleanup behavior. The tests use simulated Slack clients;
+no live workspace tasks or messages were deleted.
+
+| Reported problem | Change and verification |
+| --- | --- |
+| `delete all` reaches `event_dispatch_failed`, then repeatedly logs `token_revoked` | Production reset now uses durable, bounded cleanup jobs instead of refreshing every task and channel timeline in the original command invocation. Each worker processes bounded batches within a six-second work budget (at most 64 steps), then dispatches a fresh workflow if needed. Pages evaluate up to 100 records; cursors and pending IDs survive empty filtered pages. Reset scans each message record store once rather than once per task. Metadata removals and resumed reads use up to 25 IDs per call. Team visibility is checked separately for each task and user. Revoked-token failures stop immediately without continuing datastore calls or trying to update the progress message through that connection. |
+| Deletion after a failed reset hits quotas or incomplete-message cleanup | Regular thread deletion, returned-task Delete buttons and approved deletion requests use the same background cleanup. A deleted record closes actions before message cleanup. Retry `delete` in its thread to resume the saved job; reset uses `delete all`. Quota failures pause rather than repeatedly scanning and writing. These changes reduce the request burst; they cannot override Slack's workspace quotas or restore an expired connection. |
+| Development `delete all` must bypass task Access | Reset queries records directly, including private tasks, and requires no task ownership or Access. It removes task data only after processing its recorded request messages, invitations and cards. Cleanup also removes orphaned invitation/display records and conversation selections. Deletion-notice pointers and cleanup checkpoints are retained for deduplication and recovery. |
+| Pending Accept/Reject controls remain after deletion | Pending action, field and collaboration requests are cancelled in the saved deleted record. Recorded recipient request messages and assignment invitations are removed. Cards show deletion with no controls. A deletion approval reuses its own bot message and preserves an approved outcome. The worker never uses the Slack click timestamp as a message/thread timestamp. Stale controls cannot mutate the deleted task. |
+| Replaced assignees see a generic amendment | A previously accepted assignee receives a distinct “You have been unassigned” message when `edit assign` replaces them. Existing invitation outcomes lose their actions. Later notification eligibility checks current assignment nodes rather than historical accepted responses. |
+| Existing assignees need to know who joined them | An additive assignment explains which new recipients have been invited. When a new person accepts, existing accepted assignees receive a fellow-assignee notice naming that person. The accepting person does not receive a separate amendment for their own acceptance. |
+| Add an Owner field separate from Access | New tasks store the creator in `owners` and start with empty additional Access. Cards show Owners and Access separately. Owners have management rights without redundant Access entries. `access me` by an owner explains that Access is automatic. `owner @person` adds owners; `edit owner @person` replaces them. Only current owners can change ownership and a task must retain 1–20 individual owners. Existing records without the attribute use their creator as owner. Viewing restrictions remain separate. |
+| Former assignees, collaborators or Access-only users receive ordinary updates | New amendment DMs go to current task owners and accepted assignees. Removed assignees get their one unassignment notice. Collaborators and Access-only users retain their editing rights but do not receive ordinary amendment DMs merely for those roles. Explicit Access-grant notices, invitations and request outcomes are still delivered to their respective recipients. |
+| Field-change requests need rejection notes | Field proposals offer Reject with reason, using the existing rejection form. Validated notes are saved and displayed to the requester with the rejected outcome. Ownership proposals go only to current owners, and `owner me` in a proposal refers to the requester, not the approver. |
+| Duplicate field-request messages | Field edits now send one “Changes requested” confirmation. The generic amendment acknowledgement is suppressed. Repeated identical pending proposals reuse the request, recipient controls and requester confirmation; approval/rejection updates those messages in place. |
+| Add `block all`, `requests all` and corresponding removal commands | All-field commands expand to the complete supported field list, including Owners and Phase. Existing Access/ownership checks still apply; block/request restrictions cannot grant ownership or remove the last owner. |
+| Slack/Security accounts can be assigned tasks | Recipient checks reject Slackbot, Slack's system account and Security account identifiers, bot/app accounts, deactivated/profile-only users, external users and profiles that do not verify membership in the task's workspace. Enterprise users can qualify through their workspace membership list. Text commands, delegation forms and approved assignment proposals use the checks. |
+
+### Why this is more than another warning-text change
+
+Slack documents a **15-second limit for locally run custom functions**, versus
+60 seconds when deployed, and notes that local timeouts can produce `token_revoked`.
+The earlier bug set 8 trace shows substantial cleanup work before revocation, which is
+consistent with exceeding that limit. The log alone cannot establish why every
+`event_dispatch_failed` occurred. The implementation saves progress and hands off after a bounded batch,
+leaving time for checkpointing and dispatch on the same connection. [Slack custom-function timeouts](https://docs.slack.dev/tools/deno-slack-sdk/guides/creating-custom-functions/).
+
+Slack datastore query limits apply to records evaluated before filtering. The
+worker therefore preserves cursors even for empty result pages and keeps pending
+record IDs while processing a page. The test datastore now simulates those semantics
+and stable cursors when records are deleted. [Slack datastore query pagination](https://docs.slack.dev/reference/methods/apps.datastore.query/).
+
+The current Slack system notification account is `USLACK`; checking only
+`USLACKBOT` misses it. Workspace membership is additionally required, so a Slack
+Connect profile returned by `users.info` is not sufficient on its own.
+[Slack system account change](https://docs.slack.dev/changelog/2026/06/17/system-notifications/),
+[Slack user profiles](https://docs.slack.dev/reference/objects/user-object/).
+
+### Verification and limits
+
+`deno task check`, `deno task test` (**495 passed**, including 26 new bug set 8
+regressions), `deno task lint`, formatting checks and Git whitespace checks pass.
+Regression cases cover long histories, private tasks, team-restricted visibility,
+filtered query pages, revoked connections, quotas, dispatch failures, resumed
+cleanup, forged/stale callbacks, button approvals, notification audiences, ownership,
+field-request deduplication and rejection notes. Private-task confirmations are sent
+in DMs, and old public copies of a now-private task are removed without printing its
+identity there.
+
+Cleanup requires the local process to stay running. If Slack stops a worker, a quota
+blocks it or a continuation cannot be dispatched, its saved checkpoint can be resumed
+with the original command. The progress message updates in place when possible;
+an already-revoked connection cannot update it. Extremely slow individual Slack API
+calls can still time out. Task locks coordinate one process, not separate hosted
+instances, and Slack sends plus datastore writes are not a cross-service transaction.
+Stable message IDs and saved revisions make retries safe for the covered cases.
+
+Restart `slack run` to register the Owners attribute and `task_maintenance` datastore.
+No additional event trigger is required: cleanup reuses the existing delegation
+continuation workflow. Live Slack delivery, latency and rendering remain to be
+checked after restarting; automated tests do not establish those properties.
+
+### Two-account smoke test
+
+1. Create a task as A. Confirm Owners lists A and Access shows None. Run `access me`;
+   A should be told they already have ownership rights. Grant B Access and verify B
+   can edit without appearing as an owner. Test ownership transfer separately.
+2. Assign a task to B and accept as B. Replace B with A using `edit assign me` and
+   check B's unassignment notice. Edit the description again; B should get no new
+   amendment. On a second task, add A after B accepts and check the added-assignee
+   wording and the fellow-assignee message after acceptance.
+3. Run `requests all` as A on a task assigned to B. Change a due date as B, then
+   reject as A using a reason. B should see one request confirmation updated with
+   the rejection and reason. Repeat an identical pending proposal to check reuse.
+   Test `block all`, `unblock all` and `remove requests all` as well.
+4. Try assigning/delegating to Slack, Slackbot and Slack Security; each should be
+   refused. A regular workspace person should still receive their invitation.
+5. On disposable development tasks only, delete a task with pending requests and
+   watch the single progress message finish. Verify the other account's controls
+   disappear. Test `delete all` with several tasks, including a private task the
+   reset caller does not own. If interrupted, restart the app and rerun the same
+   command to resume; it should finish without duplicate invitations or notices.
+
+
+### Deletion follow-up: 11 December 2026
+
+The latest supplied trace showed **30 continuation workflows over about 69 seconds**,
+20 distinct display cursors, and only four display removals. It was progressing
+through historical metadata; no repeated cursor or cleanup failure was present
+before the manual interrupt. The one-step/10-record worker design made this
+unacceptably slow even with one remaining task. The earlier simulated tests
+incorrectly treated a small amount of work per invocation as sufficient evidence
+of good overall cleanup performance.
+
+The revised reset marks tasks first, scans assignments, displays and legacy
+conversation references globally, notifies the eligible current audience, then
+removes task records. It caches task reads within a worker, buffers display metadata
+removals, batches remaining-page reads, and checkpoints short groups of idempotent
+message operations. Bulk-removal intent is persisted before deleting records;
+partial failures retain only failed IDs, including their original completion
+counts. Existing active checkpoints migrate without manual datastore edits.
+
+The returned-task Delete action now preserves its reused confirmation through all
+cleanup phases. Legacy cards lose their controls, missing cards do not suppress
+necessary deletion notices, and ordinary deletion preserves interleaved tasks while
+collapsing consecutive duplicate copies. Extremely large coalescing plans fall back
+to closing each card to keep the checkpoint bounded. Corrupt task records are marked
+deleted and purged during reset, while permission/network failures still pause
+safely. Task-specific visibility checks and recipient-DM verification prevent
+private identities from leaking through another task's cached policy or a misbound
+old receipt.
+
+With a simulated production repository, one task assigned to another person now
+needs **one worker and 51 API calls**, compared with 23 workers and 75 calls before
+this follow-up (excluding workflow-dispatch overhead). A task plus 1,000 old rows
+in each message record store uses 36 total queries; four tasks with that same old
+history also use 36. These are deterministic call counts, not measured Slack
+response times. Every actual Slack message still requires its own update/removal.
+
+The follow-up regressions cover sparse historical metadata, interrupted writes,
+partial read/removal batches, legacy checkpoints, malformed records, old card
+recovery, duplicate-card ordering, missing receipts, task-specific private viewing
+and a clock that charges time for each API call. No live workspace was modified.
+
+Final verification: **538 tests passed**, including 43 follow-up deletion
+regressions. Type checking, lint, source/test formatting and Git whitespace checks
+also pass. Restart `slack run`, then rerun the interrupted `delete all`; its saved
+job migrates automatically. Live workspace throughput remains to be verified.

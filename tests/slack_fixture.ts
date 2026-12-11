@@ -23,13 +23,20 @@ export function slackFixture(roundTrip = false) {
     ts: string;
     thread_ts?: string;
     blocks?: MessageBlocks;
+    client_msg_id?: string;
   };
   const posts: Post[] = [], updates: Post[] = [];
   const removed = new Set<string>();
   let failContext = false, refuseDm = false, clock = 0;
   const client = {
     auth: { test: () => Promise.resolve({ ok: true, user_id: "UBOT" }) },
-    users: { info: (_args: { user: string }) => Promise.resolve({ ok: true, user: {} }) },
+    users: {
+      info: ({ user }: { user: string }) =>
+        Promise.resolve({
+          ok: true,
+          user: { id: user, is_bot: false, team_id: "TTEST" },
+        }),
+    },
     conversations: {
       info: () => Promise.resolve({ ok: true, channel: { context_team_id: "TTEST" } }),
       open: ({ users }: { users: string }) =>
@@ -61,27 +68,42 @@ export function slackFixture(roundTrip = false) {
           return Promise.resolve({ ok: true });
         },
         query: (
-          { datastore, expression_values = {} }: {
+          { datastore, expression_values = {}, limit = 100, cursor }: {
             datastore: string;
             expression_values?: Record<string, string | number>;
+            limit?: number;
+            cursor?: string;
           },
-        ) =>
-          Promise.resolve({
-            ok: true,
-            items: [...table(datastore).values()].filter((item) =>
-              !Object.keys(expression_values).length
-                ? true
-                : expression_values[":channel"] !== undefined
-                ? item.channel_id === expression_values[":channel"]
-                : datastore === "tasks"
-                ? true
-                : datastore === "task_conversations"
+        ) => {
+          const remaining = [...table(datastore).values()].sort((a, b) =>
+            String(a.id).localeCompare(String(b.id))
+          ).filter((item) => !cursor || String(item.id).localeCompare(cursor) > 0);
+          const evaluated = remaining.slice(0, limit);
+          const items = evaluated.filter((item) => {
+            if (
+              expression_values[":notice"] !== undefined &&
+              item.kind === expression_values[":notice"]
+            ) return false;
+            if (expression_values[":channel"] !== undefined) {
+              return item.channel_id === expression_values[":channel"];
+            }
+            if (expression_values[":task"] !== undefined) {
+              return datastore === "task_conversations"
                 ? (item.task_ids as string[] | undefined)?.includes(
                   String(expression_values[":task"]),
                 )
-                : item.task_id === expression_values[":task"]
-            ),
-          }),
+                : item.task_id === expression_values[":task"];
+            }
+            return true;
+          });
+          return Promise.resolve({
+            ok: true,
+            items,
+            ...(limit < remaining.length
+              ? { next_cursor: String(evaluated.at(-1)!.id) }
+              : {}),
+          });
+        },
       },
     },
     chat: {
@@ -89,8 +111,13 @@ export function slackFixture(roundTrip = false) {
       postMessage: (
         args: Parameters<MessageClient["chat"]["postMessage"]>[0] & {
           blocks?: MessageBlocks;
+          client_msg_id?: string;
         },
       ): Promise<{ ok: boolean; error?: string; ts?: string }> => {
+        const previous = args.client_msg_id
+          ? posts.find((post) => post.client_msg_id === args.client_msg_id)
+          : undefined;
+        if (previous) return Promise.resolve({ ok: true, ts: previous.ts });
         if (refuseDm && args.channel === "DOLD") {
           return Promise.resolve({
             ok: false,
@@ -170,7 +197,6 @@ export function slackFixture(roundTrip = false) {
         store,
         context: { executionId: "FXTEST", loadAccess, rememberTask },
       },
-      undefined,
       contexts,
       displays,
     );

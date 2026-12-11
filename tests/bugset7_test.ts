@@ -1,8 +1,6 @@
 import { parseTaskCommand } from "../delebot/tasks/commands.ts";
 import { TASK_FIELDS } from "../delebot/tasks/models.ts";
-import { resetTaskDatabase } from "../delebot/tasks/reset.ts";
 import { closeTaskRequests, requestTaskAction } from "../delebot/tasks/participation.ts";
-import { prepareTaskReset } from "../delebot/slack/events.ts";
 import { handleAssignmentSubmission } from "../delebot/slack/actions.ts";
 import { formatTask, messageSections } from "../delebot/slack/messages.ts";
 import { ASSIGNMENT_ACCEPT } from "../delebot/slack/notifications.ts";
@@ -276,7 +274,12 @@ Deno.test("BS7 text assignments and delegation refuse bot accounts without savin
   f.client.users.info = (({ user }: { user: string }) =>
     Promise.resolve({
       ok: true,
-      user: { is_bot: user === "UBOT", is_app_user: user === "UAPP" },
+      user: {
+        id: user,
+        is_bot: user === "UBOT",
+        is_app_user: user === "UAPP",
+        team_id: "TTEST",
+      },
     })) as typeof f.client.users.info;
   await f.command("UCREATOR", "task Invalid assign <@UBOT>");
   assert(
@@ -391,107 +394,6 @@ Deno.test("BS7 deletion cleanup failures do not resurrect tasks and can be retri
   assert(f.task().deleted && !f.task().completed);
 });
 
-Deno.test("BS7 delete all bypasses task Access in development and clears requests before records", async () => {
-  const f = slackFixture(true);
-  await f.command("UCREATOR", "task Private viewPerms me");
-  const result = await resetTaskDatabase(
-    f.client,
-    (id) =>
-      prepareTaskReset(id, "UOTHER", f.repository, f.client, f.dependencies.store, {
-        executionId: "FXRESET",
-        loadAccess: f.dependencies.loadAccess,
-      }, f.displays),
-  );
-  assert(result.tasks === 1 && !result.pending && f.table("tasks").size === 0);
-  assert(f.task().deleted && f.task().deletedBy === "UOTHER");
-});
-
-Deno.test("BS7 delete all continues across cleanup failures and retains durable records for retry", async () => {
-  const rows = new Map([["first", { id: "first" }], ["second", { id: "second" }]]);
-  const prepared: string[] = [], removed: string[] = [];
-  let fail = true;
-  const client = {
-    apps: {
-      datastore: {
-        query: ({ datastore }: { datastore: string; limit: number; cursor?: string }) =>
-          Promise.resolve({
-            ok: true,
-            items: datastore === "tasks" ? [...rows.values()] : [],
-          }),
-        delete: ({ datastore, id }: { datastore: string; id: string }) => {
-          removed.push(`${datastore}:${id}`);
-          return Promise.resolve({ ok: true });
-        },
-      },
-    },
-  };
-  const prepare = (id: string) => {
-    prepared.push(id);
-    return fail && id === "first"
-      ? Promise.reject(new Error("cleanup unavailable"))
-      : Promise.resolve();
-  };
-  const partial = await resetTaskDatabase(client, prepare);
-  assert(
-    partial.pending === 1 && prepared.join() === "first,second" && removed.length === 0,
-  );
-  fail = false;
-  const done = await resetTaskDatabase(client, prepare);
-  assert(
-    !done.pending && done.tasks === 2 && removed.join() === "tasks:first,tasks:second",
-  );
-});
-
-Deno.test("BS7 reset also clears records created while sending deletion notifications", async () => {
-  const f = slackFixture(true);
-  await f.command("UCREATOR", "task Reset tracking");
-  await resetTaskDatabase(f.client, async () => {
-    await f.client.apps.datastore.put({
-      datastore: "task_conversations",
-      item: { id: "late-context" },
-    });
-    await f.client.apps.datastore.put({
-      datastore: "task_displays",
-      item: { id: "late-notice", kind: "update" },
-    });
-  });
-  assert(
-    !f.table("task_conversations").has("late-context") &&
-      !f.table("task_displays").has("late-notice"),
-  );
-});
-
-Deno.test("BS7 reset retries only failed IDs in a partial bulk response", async () => {
-  for (const ok of [true, false]) {
-    const calls: string[][] = [];
-    const result = await resetTaskDatabase({
-      apps: {
-        datastore: {
-          query: ({ datastore }) =>
-            Promise.resolve({
-              ok: true,
-              items: datastore === "tasks" ? [{ id: "first" }, { id: "second" }] : [],
-            }),
-          delete: () => Promise.resolve({ ok: true }),
-          bulkDelete: ({ ids }) => {
-            calls.push(ids);
-            return Promise.resolve(
-              calls.length === 1
-                ? {
-                  ok,
-                  error: ok ? undefined : "partial_failure",
-                  failed_items: ["second"],
-                }
-                : { ok: true },
-            );
-          },
-        },
-      },
-    });
-    assert(result.tasks === 2 && calls.length === 2 && calls[1].join() === "second");
-  }
-});
-
 Deno.test("BS7 delivery failures explain the failed Slack operation and preserve task state", async () => {
   const f = slackFixture(true);
   const post = f.client.chat.postMessage;
@@ -553,38 +455,6 @@ Deno.test("BS7 deleting an unassigned task in its thread updates its card withou
       deleted.text.includes("Deleted by <@UCREATOR>"),
   );
   assert(!hasActions(deleted));
-});
-
-Deno.test("BS7 reset still clears invitation controls when approval-message cleanup fails", async () => {
-  const f = slackFixture(true);
-  await f.command("UCREATOR", "task Best effort assign <@UALICE>");
-  await f.command("UALICE", `${f.task().number} complete`);
-  const invitation = f.posts.find((post) =>
-    post.channel === "DUALICE" && hasActions(post)
-  )!;
-  f.client.chat.delete = () => Promise.resolve({ ok: false });
-  let failed = false;
-  try {
-    await prepareTaskReset(
-      f.task().id,
-      "UCREATOR",
-      f.repository,
-      f.client,
-      f.dependencies.store,
-      { executionId: "FXRESET", loadAccess: f.dependencies.loadAccess },
-      f.displays,
-    );
-  } catch {
-    failed = true;
-  }
-  assert(failed && f.task().deleted);
-  const updated = f.updates.findLast((post) => post.ts === invitation.ts)!;
-  assert(updated.text.includes("Deleted") && !hasActions(updated));
-  assert(
-    Object.values(f.task().participation!.requests).every((request) =>
-      request.status === "cancelled"
-    ),
-  );
 });
 
 Deno.test("BS7 connection failures during deletion give a useful response without exposing exception contents", async () => {

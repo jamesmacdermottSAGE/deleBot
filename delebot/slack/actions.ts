@@ -1,5 +1,7 @@
 import { replyBlocks, taskTitle } from "./messages.ts";
 import { validateHumanRecipients } from "./recipients.ts";
+import { messageMaintenance } from "./maintenance.ts";
+import type { TaskContext } from "../tasks/service.ts";
 import { deliveryFailureText } from "./errors.ts";
 import { queueMessageAction } from "./action_feedback.ts";
 import { TaskLockTimeoutError, withKeyLock } from "../tasks/mutation.ts";
@@ -81,6 +83,11 @@ export interface AssignmentClient extends NotificationClient {
 }
 
 export interface AssignmentDependencies {
+  queueDeletion?: (
+    task: Task,
+    context: TaskContext,
+    messageTs?: string,
+  ) => Promise<unknown>;
   delegationEndpoint?: () => Promise<string>;
   deliveryExecutionId?: string;
   displays?: TaskDisplays;
@@ -264,6 +271,10 @@ async function renderDecision(
       notifyNewAssignees: decision.kind === "reject",
       preserveCreationThread: decision.kind === "reject",
       actorId: bound.invitation.recipientId,
+      directMessage: decision.kind === "accept",
+      acceptedUserId: decision.kind === "accept"
+        ? bound.invitation.recipientId
+        : undefined,
       sourceChannel: bound.invitation.channelId!,
       sourceThread: bound.invitation.messageTs!,
       text: `*${
@@ -409,6 +420,15 @@ async function deliverDecision(
   bound: BoundInvitation,
   dependencies: AssignmentDependencies,
 ): Promise<AssignmentActionResult> {
+  if (bound.task.deleted && dependencies.queueDeletion) {
+    await dependencies.queueDeletion(bound.task, {
+      channelId: bound.invitation.channelId!,
+      messageTs: bound.invitation.messageTs!,
+      threadTs: bound.invitation.messageTs!,
+      userId: bound.task.deletedBy ?? bound.invitation.recipientId,
+    }, bound.invitation.messageTs);
+    return { ok: true };
+  }
   const rejection = bound.invitation.decision?.kind === "reject" && !bound.task.deleted;
   if (rejection) await renderDecision(bound, dependencies, false);
   const delivery = await notifyTaskAssignments(
@@ -904,7 +924,7 @@ async function targetViewError(
   bound: BoundInvitation,
   dependencies: AssignmentDependencies,
 ): Promise<string | undefined> {
-  await validateHumanRecipients(dependencies.client, targets);
+  await validateHumanRecipients(dependencies.client, targets, bound.batch.workspaceId);
   for (const target of targets) {
     if (/^[UW]/.test(target)) {
       if (canViewTask(bound.task, { userId: target, teamIds: [] })) continue;
@@ -1021,6 +1041,8 @@ export async function handleAssignmentSubmission(
 
 export function productionDependencies(client: SlackAPIClient): AssignmentDependencies {
   return {
+    queueDeletion: (task, context, messageTs) =>
+      messageMaintenance(client).delete(task, context, messageTs),
     delegationEndpoint: () => delegationEndpoint(client),
     displays: taskDisplays(client),
     rememberTask: async (channel, ts, user, id) => {

@@ -4,7 +4,9 @@ import {
   canManageTask,
   effectiveTaskViewPerms,
   isTaskAssignees,
+  isTaskOwner,
   isTaskPermissions,
+  taskOwners,
 } from "./access.ts";
 import type { ClearField, TaskPatch, TaskSet } from "./commands.ts";
 import {
@@ -61,6 +63,15 @@ export function mutationKey(context: TaskContext): string {
   return `${context.channelId}:${context.messageTs}`;
 }
 function validate(input: TaskInput) {
+  if (
+    input.owners !== undefined &&
+    (!input.owners.length || input.owners.length > 20 ||
+      input.owners.some((id) => !/^[UW][A-Z0-9]+$/.test(id)))
+  ) {
+    throw new TaskCommandError(
+      "Choose 1–20 people as owners. A task must keep at least one owner.",
+    );
+  }
   if (!input.name.trim() || input.name.length > 200) {
     throw new TaskCommandError("A task needs a name of 1–200 characters.");
   }
@@ -130,12 +141,17 @@ function delegationReturnPath(task: Task, userId: string, target: string): strin
     .filter((id) => id !== target);
 }
 
-function resolveSelfPermissions<T extends { viewPerms?: string[]; editPerms?: string[] }>(
+function resolveSelfPermissions<
+  T extends { viewPerms?: string[]; editPerms?: string[]; owners?: string[] },
+>(
   value: T,
   userId: string,
 ): T {
   return {
     ...value,
+    ...(value.owners
+      ? { owners: value.owners.map((id) => id === "me" ? userId : id) }
+      : {}),
     ...(value.viewPerms
       ? { viewPerms: value.viewPerms.map((id) => id === "me" ? userId : id) }
       : {}),
@@ -177,6 +193,7 @@ async function createTaskUnlocked(
   draft = resolveSelfPermissions(draft, context.userId);
   const input: TaskInput = {
     name: draft.name.trim(),
+    owners: [...new Set([context.userId, ...draft.owners ?? []])],
     links: [...new Set(draft.links ?? [])],
     jiraLinks: [...new Set(draft.jiraLinks ?? [])],
     githubLinks: [...new Set(draft.githubLinks ?? [])],
@@ -187,9 +204,9 @@ async function createTaskUnlocked(
     priority: draft.priority ?? null,
     completed: draft.completed ?? false,
     viewPerms: draft.viewPerms === undefined ? ["all"] : [...new Set(draft.viewPerms)],
-    editPerms: draft.editPerms === undefined
-      ? [context.userId]
-      : [...new Set(draft.editPerms)],
+    editPerms: [...new Set(draft.editPerms ?? [])].filter((id) =>
+      ![context.userId, ...draft.owners ?? []].includes(id)
+    ),
   };
   if (draft.matchPerms) {
     if (draft.editPerms !== undefined) {
@@ -199,6 +216,7 @@ async function createTaskUnlocked(
     }
     input.editPerms = [...input.viewPerms!];
   }
+  input.editPerms = input.editPerms?.filter((id) => !input.owners!.includes(id));
   validate(input);
   const key = mutationKey(context);
   const task: Task = {
@@ -243,14 +261,22 @@ export async function resolveTaskForUpdate(
   context: TaskContext,
   repository: TaskRepository,
   access: TaskAccess,
+  includeDeleted = false,
 ): Promise<Task> {
   const candidates = number !== undefined
-    ? (await repository.list(access)).filter((task) => task.number === number)
+    ? repository.findByNumber
+      ? await repository.findByNumber(number, access, includeDeleted)
+      : (await repository.list(access, includeDeleted)).filter((task) =>
+        task.number === number
+      )
     : await repository.findInThread(
       context.channelId,
       context.threadTs || context.messageTs,
+      includeDeleted,
     );
-  const visible = candidates.filter((task) => canAccessTask(task, access));
+  const visible = candidates.filter((task) =>
+    canAccessTask(includeDeleted ? { ...task, deleted: false } : task, access)
+  );
   if (!visible.length) {
     throw new TaskCommandError(
       number === undefined
@@ -292,10 +318,13 @@ export async function updateTaskUnlocked(
     !task.assignees.includes(access.userId) && !canManageTask(task, access)
   ) {
     throw new TaskAccessError(
-      "You need Access or accepted ownership to change this task's assignees.",
+      "You need task ownership, Access, or an accepted assignment to change assignees.",
     );
   }
-  const creator = task.createdBy === access.userId;
+  const creator = isTaskOwner(task, access.userId);
+  if ((patch.owners !== undefined || patch.set?.owners !== undefined) && !creator) {
+    throw new TaskAccessError("Only a task owner can add or replace owners.");
+  }
   const manager = canManageTask(task, access);
   const changesBlocks = patch.block !== undefined || patch.unblock !== undefined ||
     patch.requestFields !== undefined || patch.unrequestFields !== undefined;
@@ -341,7 +370,7 @@ export async function updateTaskUnlocked(
     (!creator && !acceptedOwner && !collaborator && !manager)
   ) {
     throw new TaskAccessError(
-      "You need Access, creator status, accepted ownership, or accepted collaboration to edit this task. Completion, reopening, and deletion require Access.",
+      "You need Access, task ownership, an accepted assignment, or accepted collaboration to edit this task. Completion, reopening, and deletion require ownership or Access.",
     );
   }
   const key = mutationKey(context);
@@ -370,7 +399,7 @@ export async function updateTaskUnlocked(
     }
   }
   for (const field of Object.keys(replacements) as (keyof TaskSet)[]) {
-    if (field !== "name" && !Object.hasOwn(defaults, field)) {
+    if (field !== "name" && field !== "owners" && !Object.hasOwn(defaults, field)) {
       throw new TaskCommandError("Choose a supported task field to edit.");
     }
     if (Object.hasOwn(patch, field)) {
@@ -402,6 +431,7 @@ export async function updateTaskUnlocked(
   }
   const next: Task = {
     ...task,
+    owners: [...new Set([...taskOwners(task), ...patch.owners ?? []])],
     links: [...new Set([...task.links, ...patch.links ?? []])],
     jiraLinks: [...new Set([...task.jiraLinks ?? [], ...patch.jiraLinks ?? []])],
     githubLinks: [...new Set([...task.githubLinks ?? [], ...patch.githubLinks ?? []])],
@@ -444,6 +474,7 @@ export async function updateTaskUnlocked(
       : {}),
   };
   Object.assign(next, replacements);
+  next.owners = [...new Set(next.owners)];
   if (replacements.assignees?.length === 0) next.assignees = [context.userId];
   for (const field of clears) {
     Object.assign(next, { [field]: structuredClone(defaults[field]) });
@@ -454,6 +485,9 @@ export async function updateTaskUnlocked(
   if (next.viewPerms !== undefined) next.viewPerms = [...new Set(next.viewPerms)];
   if (next.editPerms !== undefined) next.editPerms = [...new Set(next.editPerms)];
   if (patch.matchPerms) next.editPerms = effectiveTaskViewPerms(next);
+  if (next.editPerms) {
+    next.editPerms = next.editPerms.filter((id) => !next.owners!.includes(id));
+  }
   next.status = next.completed ? "completed" : "open";
   if (next.completed) next.phase = "Complete";
   else if (

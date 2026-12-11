@@ -6,6 +6,7 @@ import { TasksDatastore } from "./delebot/db.ts";
 import { DmContextsDatastore } from "./delebot/slack/dm_context.ts";
 import { TaskDisplaysDatastore } from "./delebot/slack/task_displays.ts";
 import { AssignmentNotificationsDatastore } from "./delebot/slack/notifications.ts";
+import { MaintenanceDatastore } from "./delebot/slack/maintenance.ts";
 
 export default Manifest({
   name: APP_NAME,
@@ -20,6 +21,7 @@ export default Manifest({
   workflows: [ReplyWorkflow, DelegationWorkflow],
   datastores: [
     TasksDatastore,
+    MaintenanceDatastore,
     DelegationDispatchDatastore,
     AssignmentNotificationsDatastore,
     DmContextsDatastore,

@@ -1,9 +1,11 @@
 import { type Task, TASK_FIELDS } from "../tasks/models.ts";
 import { formatDueDate } from "../tasks/commands.ts";
+import { taskOwners } from "../tasks/access.ts";
 
 export function taskFieldName(field: string): string {
   return ({
     name: "Name",
+    owners: "Owners",
     assignees: "Assignees",
     description: "Description",
     phase: "Phase",
@@ -25,6 +27,7 @@ export function changesOnlyRestrictions(before: Task, after: Task): boolean {
   ) &&
     TASK_FIELDS.every((field) =>
       JSON.stringify(before[field]) === JSON.stringify(after[field]) ||
+      (field === "owners" && taskOwners(before).join() === taskOwners(after).join()) ||
       (field === "phase" && !before.phase && !after.phase)
     );
 }
@@ -32,6 +35,7 @@ export function changesOnlyRestrictions(before: Task, after: Task): boolean {
 export function describeTaskChanges(before: Task, after: Task): string {
   const fields: Array<[keyof Task, string]> = [
     ["name", "Name"],
+    ["owners", "Owners"],
     ["description", "Description"],
     ["phase", "Phase"],
     ["assignees", "Assignees"],
@@ -48,6 +52,9 @@ export function describeTaskChanges(before: Task, after: Task): string {
   ];
   const changes: string[] = [];
   for (const [field, label] of fields) {
+    if (field === "owners" && taskOwners(before).join() === taskOwners(after).join()) {
+      continue;
+    }
     if (JSON.stringify(before[field]) === JSON.stringify(after[field])) continue;
     if (
       field === "phase" &&

@@ -1,5 +1,3 @@
-import { resetTaskDatabase } from "../delebot/tasks/reset.ts";
-import { prepareTaskReset } from "../delebot/slack/events.ts";
 import { slackFixture } from "./slack_fixture.ts";
 import { assert } from "./task_fixtures.ts";
 import { parseDueDate, parseTaskCommand } from "../delebot/tasks/commands.ts";
@@ -549,34 +547,4 @@ Deno.test("BS6 a direct thread edit avoids scanning unrelated tasks for team mem
   };
   await f.command("UCREATOR", "p 1", creation.ts);
   assert(f.task().priority === 1 && scans === 0);
-});
-
-Deno.test("BS6 delete all reconciles assignment and collaboration controls before clearing records", async () => {
-  const f = slackFixture(true);
-  await f.command("UCREATOR", "task Reset owner assign me");
-  const owner = f.task();
-  await f.command("UCREATOR", `${owner.number} collab <@UBOB>`);
-  await f.command("UCREATOR", "task Reset pending assign <@UALICE>");
-  const controls = f.posts.filter((post) =>
-    post.blocks?.some((block) => block.type === "actions")
-  );
-  const count = f.posts.length;
-  await resetTaskDatabase(
-    f.client,
-    (id) =>
-      prepareTaskReset(id, "UCREATOR", f.repository, f.client, f.dependencies.store, {
-        loadAccess: f.dependencies.loadAccess,
-        rememberTask: f.dependencies.rememberTask,
-      }, f.displays),
-  );
-  for (const message of controls) {
-    assert(
-      f.removed.has(`${message.channel}:${message.ts}`) ||
-        !f.updates.findLast((post) =>
-          post.channel === message.channel && post.ts === message.ts
-        )?.blocks?.some((block) => block.type === "actions"),
-    );
-  }
-  assert(f.table("tasks").size === 0 && f.table("assignment_notifications").size === 0);
-  assert(!f.posts.slice(count).some((post) => post.channel === "DUCREATOR"));
 });

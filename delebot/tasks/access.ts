@@ -29,7 +29,10 @@ export function isTaskTeams(value: unknown): value is string[] {
 type AccessTask =
   & Pick<Task, "teams" | "createdBy">
   & Partial<
-    Pick<Task, "assignees" | "assignmentBased" | "deleted" | "viewPerms" | "editPerms">
+    Pick<
+      Task,
+      "assignees" | "owners" | "assignmentBased" | "deleted" | "viewPerms" | "editPerms"
+    >
   >;
 
 function validAccess(access: TaskAccess): boolean {
@@ -43,6 +46,35 @@ function matches(policy: unknown, access: TaskAccess): boolean {
       id === "all" || id === access.userId ||
       (/^S/.test(id) && access.teamIds.includes(id))
     );
+}
+
+export function taskOwners(task: Pick<Task, "createdBy" | "owners">): string[] {
+  return [...new Set(task.owners ?? [task.createdBy])];
+}
+
+export function isTaskOwner(
+  task: Pick<Task, "createdBy" | "owners">,
+  user: string,
+): boolean {
+  return taskOwners(task).includes(user);
+}
+
+export function isActiveAssignee(
+  task: Task,
+  access: TaskAccess,
+  acceptedOnly = false,
+): boolean {
+  if (task.assignmentTree) {
+    return Object.values(task.assignmentTree.nodes).some((node) =>
+      node.kind === "user" && node.principalId === access.userId &&
+      (node.status === "accepted" || (!acceptedOnly && node.status === "pending"))
+    );
+  }
+  const assigned = [...task.assignees, ...task.teams].some((id) =>
+    id === access.userId || id === "all" || access.teamIds.includes(id)
+  );
+  return assigned &&
+    (!acceptedOnly || task.assignmentResponses?.[access.userId]?.status === "accepted");
 }
 
 export function effectiveTaskViewPerms(task: AccessTask): string[] {
@@ -70,6 +102,7 @@ export const canViewTask = canAccessTask;
 
 export function canEditTask(task: AccessTask, access: TaskAccess): boolean {
   if (!canAccessTask(task, access)) return false;
+  if (isTaskOwner(task, access.userId)) return true;
   if (task.editPerms !== undefined) return matches(task.editPerms, access);
   return matches(effectiveTaskViewPerms({ ...task, viewPerms: undefined }), access);
 }

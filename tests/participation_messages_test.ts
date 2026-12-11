@@ -28,6 +28,7 @@ async function fixture() {
   const { task } = await createTask(
     {
       name: "Review <script>",
+      owners: ["UADMIN"],
       assignees: ["UALICE"],
       editPerms: ["UADMIN"],
       viewPerms: ["all"],
@@ -36,6 +37,7 @@ async function fixture() {
     repository,
     { userId: "UCREATOR", teamIds: [] },
   );
+  task.owners = ["UADMIN"];
   delete task.assignmentTree;
   delete task.assignmentEventNodes;
   task.assignmentResponses = { UALICE: { status: "accepted" } };
@@ -245,7 +247,7 @@ Deno.test("a previously permitted access holder cannot approve after their acces
   const f = await fixture();
   await f.notify((await f.request()).task);
   const action = await f.action(REQUEST_APPROVE, "UADMIN");
-  await f.repository.save({ ...await f.latest(), editPerms: ["UNEW"] });
+  await f.repository.save({ ...await f.latest(), owners: ["UNEW"], editPerms: ["UNEW"] });
   const result = await handleParticipationAction(action, f.dependencies);
   assert(!result.ok && result.error?.includes("access"));
   assert(!(await f.latest()).completed);

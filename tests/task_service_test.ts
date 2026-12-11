@@ -312,7 +312,10 @@ Deno.test("name-only creation defaults optional fields and preserves thread cont
   assert(task.assignees.length === 0 && task.teams.length === 0);
   assert(task.links.length === 0 && task.description === "");
   assert(task.dueDate === null && task.priority === null);
-  assert(task.viewPerms?.join() === "all" && task.editPerms?.join() === "UCREATOR");
+  assert(
+    task.viewPerms?.join() === "all" && task.editPerms?.length === 0 &&
+      task.owners?.join() === "UCREATOR",
+  );
   assert(!task.completed && task.status === "open" && task.assignmentBased);
   assert(task.threadTs === context.messageTs);
   const event = mutationKey(context);
@@ -641,7 +644,8 @@ Deno.test("unassigned tasks default to everyone and assignment does not change p
   assert(assigned.task.assignees.join() === "UCREATOR");
   assert(
     assigned.task.viewPerms?.join() === "all" &&
-      assigned.task.editPerms?.join() === "UCREATOR",
+      assigned.task.editPerms?.length === 0 &&
+      assigned.task.owners?.join() === "UCREATOR",
   );
   assert(
     assigned.task.assignmentTree?.acceptedBy === "UCREATOR" &&
@@ -1061,7 +1065,7 @@ Deno.test("configuring legacy editors preserves legacy viewers and match uses ef
     access,
   );
   assert(result.task.viewPerms === undefined && canAccessTask(result.task, access));
-  assert(!canEditTask(result.task, access));
+  assert(canEditTask(result.task, access));
   const alice = { userId: "UALICE", teamIds: [] };
   const matched = await updateTask(
     result.task,
@@ -1071,7 +1075,7 @@ Deno.test("configuring legacy editors preserves legacy viewers and match uses ef
     alice,
   );
   assert(matched.task.viewPerms === undefined);
-  assert(matched.task.editPerms?.join() === "UCREATOR,UALICE");
+  assert(matched.task.editPerms?.join() === "UALICE");
   assert(effectiveTaskViewPerms(matched.task).join() === "UCREATOR,UALICE");
 
   const separateTeams = {
@@ -1416,7 +1420,8 @@ Deno.test("delegation swaps only the actor, records new invitations and rejects 
   );
   assert(
     delegated.task.viewPerms?.join() === "all" &&
-      delegated.task.editPerms?.join() === "UCREATOR",
+      delegated.task.editPerms?.length === 0 &&
+      delegated.task.owners?.join() === "UCREATOR",
   );
   const writes = repo.writes;
   assert(
@@ -1593,7 +1598,13 @@ Deno.test("fresh mutation reads preserve concurrent metadata edits and enforce a
     saved.description === "Added description" &&
       saved.links.join() === "https://example.com",
   );
-  await updateTask(saved, { set: { editPerms: ["UALICE"] } }, reply("9.3"), repo, access);
+  await updateTask(
+    saved,
+    { set: { owners: ["UALICE"], editPerms: [] } },
+    reply("9.3"),
+    repo,
+    access,
+  );
   assert(
     await rejection(() => deleteTask(task, reply("9.4"), repo, access)) instanceof
       TaskAccessError,
@@ -1690,7 +1701,7 @@ Deno.test("completed tasks reject new assignment responses and deleted tasks nev
   assert(repo.writes === writes && repo.rows.get(task.id)!.deleted);
 });
 
-Deno.test("creators administer access while completion and deletion always require that access", async () => {
+Deno.test("owners administer Access while accepted assignees need additional Access to complete or delete", async () => {
   const repo = new MemoryTaskRepository();
   const { task } = await createTask(
     {
@@ -1733,12 +1744,12 @@ Deno.test("creators administer access while completion and deletion always requi
   );
   assert(
     await rejection(() =>
-      updateTask(priority.task, { completed: true }, reply("9.3"), repo, access)
+      updateTask(priority.task, { completed: true }, reply("9.3", "UALICE"), repo, alice)
     ) instanceof TaskAccessError,
   );
   assert(
     await rejection(() =>
-      deleteTask(priority.task, reply("9.4"), repo, access)
+      deleteTask(priority.task, reply("9.4", "UALICE"), repo, alice)
     ) instanceof TaskAccessError,
   );
   assert(repo.writes === writes);

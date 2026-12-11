@@ -1,6 +1,7 @@
 import { delegationEndpoint, dispatchDelegation } from "./delegation_dispatch.ts";
 import { queueMessageAction } from "./action_feedback.ts";
 import { messageSections, replyBlocks, taskTitle } from "./messages.ts";
+import { validateHumanRecipients } from "./recipients.ts";
 import { canAccessTask, canManageTask } from "../tasks/access.ts";
 import type { Task, TaskAccess } from "../tasks/models.ts";
 import { TaskLockTimeoutError, withKeyLock } from "../tasks/mutation.ts";
@@ -70,6 +71,11 @@ export interface ParticipationAction {
   note?: string;
 }
 export interface ParticipationDependencies {
+  queueDeletion?: (
+    task: Task,
+    context: TaskContext,
+    messageTs?: string,
+  ) => Promise<unknown>;
   deliveryExecutionId?: string;
   client: ParticipationClient;
   repository: TaskRepository;
@@ -138,7 +144,7 @@ function blocks(
           },
           value,
         },
-        ...delivery.kind === "field" ? [] : [{
+        ...[{
           type: "button" as const,
           action_id: delivery.kind === "collaboration"
             ? COLLAB_REJECT_REASON
@@ -236,6 +242,7 @@ export function fieldRequestStatusText(
   const fields = request.fields.map((field) =>
     ({
       name: "name",
+      owners: "owners",
       assignees: "assign",
       description: "description",
       phase: "phase",
@@ -258,7 +265,9 @@ export function fieldRequestStatusText(
     : request.status === "rejected"
     ? `❌ Changes rejected: *${fields}*`
     : `↩️ Change request ${withdrawn ? "withdrawn" : "cancelled"}: *${fields}*`;
-  return `${taskTitle(task)}\n\n${status}.`;
+  return `${taskTitle(task)}\n\n${status}.${
+    request.rejectionNote ? `\n\n*Reason:* ${escape(request.rejectionNote)}` : ""
+  }`;
 }
 
 function textFor(
@@ -276,6 +285,7 @@ function textFor(
     const fields = request.fields.map((field) =>
       ({
         name: "name",
+        owners: "owners",
         assignees: "assign",
         description: "description",
         phase: "phase",
@@ -777,6 +787,12 @@ async function handleParticipationActionUnlocked(
       );
       if (delivery.kind === "field" && action.actionId === REQUEST_APPROVE) {
         const patch = task.participation!.fieldRequests?.[delivery.reference]?.patch;
+        await validateHumanRecipients(dependencies.client, [
+          ...patch?.assignees ?? [],
+          ...patch?.set?.assignees ?? [],
+          ...patch?.owners ?? [],
+          ...patch?.set?.owners ?? [],
+        ], delivery.workspaceId);
         const groups = [
           ...new Set(
             [...patch?.assignees ?? [], ...patch?.set?.assignees ?? []].filter((id) =>
@@ -812,6 +828,7 @@ async function handleParticipationActionUnlocked(
           context,
           dependencies.repository,
           access,
+          action.note,
         )
         : isCollaboration
         ? await respondToCollaboration(
@@ -833,6 +850,13 @@ async function handleParticipationActionUnlocked(
           action.note,
         );
       current = result.task;
+    }
+    if (current.deleted && dependencies.queueDeletion) {
+      await dependencies.queueDeletion(current, {
+        ...context,
+        threadTs: action.messageTs,
+      }, action.messageTs);
+      return { ok: true };
     }
     const assignments =
       (current.deleted || current.completed || delivery.kind === "field") &&

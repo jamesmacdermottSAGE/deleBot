@@ -20,6 +20,7 @@ export type NotificationTask =
       | "teams"
       | "assignmentBased"
       | "createdBy"
+      | "owners"
       | "deleted"
       | "deletedBy"
       | "assignmentResponses"
@@ -140,6 +141,7 @@ interface ApiResult {
 }
 
 export interface NotificationClient {
+  users?: import("./recipients.ts").RecipientClient["users"];
   conversations: {
     open(args: { users: string }): Promise<ApiResult & { channel?: { id?: string } }>;
     history?(
@@ -554,7 +556,7 @@ async function reconcileInvitations(
                 ts: invitation.messageTs,
                 text: `*${escape(task.name)}*\n\n✅ Accepted by <@${acceptedBy}>. ${
                   invitation.recipientId === acceptedBy
-                    ? "You own this task."
+                    ? "You are assigned to this task."
                     : "This invitation is closed."
                 }`,
                 blocks: [],
@@ -595,9 +597,11 @@ async function reconcileInvitations(
         if (
           access.userId === invitation.recipientId && canViewTask(task as Task, access)
         ) {
-          const text = `*${
-            escape(task.name)
-          }*\n\n↪️ Assignment changed. This invitation has been replaced; no further response is needed here.`;
+          const text = `*${escape(task.name)}*\n\n↪️ ${
+            invitation.status === "accepted"
+              ? "You have been unassigned from this task."
+              : "Assignment changed. This invitation has been replaced; no further response is needed here."
+          }`;
           const result = await updateInvitation(
             client,
             {

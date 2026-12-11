@@ -8,6 +8,7 @@ export const TasksDatastore = DefineDatastore({
     number: { type: Schema.types.integer },
     number_text: { type: Schema.types.string },
     name: { type: Schema.types.string },
+    owners: { type: Schema.types.array, items: { type: Schema.slack.types.user_id } },
     links: { type: Schema.types.array, items: { type: Schema.types.string } },
     assignees: { type: Schema.types.array, items: { type: Schema.slack.types.user_id } },
     assigned_to: { type: Schema.types.array, items: { type: Schema.types.string } },
