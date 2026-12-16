@@ -6,7 +6,9 @@ import {
   canManageTask,
   effectiveTaskViewPerms,
   isTaskAssignees,
+  isTaskOwner,
   taskOwners,
+  taskRequestFields,
 } from "./access.ts";
 import { type Task, TASK_FIELDS, type TaskAccess, type TaskField } from "./models.ts";
 import type { TaskRepository } from "./repository.ts";
@@ -30,6 +32,7 @@ export interface TaskMessageReference {
   messageTs: string;
   userId: string;
   threadTs?: string;
+  renderedText?: string;
 }
 
 export interface TaskActionRequest {
@@ -175,6 +178,8 @@ export function parseParticipation(value: unknown): TaskParticipation {
           (message.threadTs === undefined ||
             (typeof message.threadTs === "string" &&
               /^\d+\.\d+$/.test(message.threadTs))) &&
+          (message.renderedText === undefined ||
+            typeof message.renderedText === "string") &&
           isUser(message.userId) && message.userId === request.requestedBy
         ))
     ) throw new Error("Invalid task request confirmation.");
@@ -390,7 +395,10 @@ async function requestTaskFieldsUnlocked(
   if (task.appliedEvents?.includes(key)) {
     return { task, updated: false, fieldRequestId: key };
   }
-  if (canManageTask(task, access)) {
+  if (
+    canManageTask(task, access) &&
+    !(fields.includes("owners") && !isTaskOwner(task, access.userId))
+  ) {
     throw new TaskCommandError(
       "You already have access to change these fields directly.",
     );
@@ -398,9 +406,7 @@ async function requestTaskFieldsUnlocked(
   const requested = [...new Set(fields)];
   if (
     !requested.length || requested.some((field) => !TASK_FIELDS.includes(field)) ||
-    requested.some((field) =>
-      ![...task.blockedFields ?? [], ...task.requestFields ?? []].includes(field)
-    )
+    requested.some((field) => !taskRequestFields(task).includes(field))
   ) {
     throw new TaskCommandError("Request changes only to fields currently blocked.");
   }
@@ -818,6 +824,11 @@ export async function respondToTaskFields(
     const request = current.participation?.fieldRequests?.[requestId];
     if (!request) {
       throw new TaskCommandError("This field request is no longer available.");
+    }
+    if (request.fields.includes("owners") && !isTaskOwner(current, access.userId)) {
+      throw new TaskAccessError(
+        "Only a task owner can approve or reject ownership requests.",
+      );
     }
     if (request.status !== "pending") return { task: current, updated: false };
     let next = structuredClone(current);

@@ -38,6 +38,7 @@ export interface TaskPatch {
   unblock?: TaskField[];
   requestFields?: TaskField[];
   unrequestFields?: TaskField[];
+  keptOwnerRequests?: boolean;
 }
 
 export const TASK_CREATE_USAGE = [
@@ -51,10 +52,10 @@ export const TASK_CREATE_USAGE = [
   "*Clear:* `delete due p desc` clears only those fields. `delete` alone deletes the task. A task must keep its name.",
   "*Delegate dialog:* select people and teams from the pickers; at least one recipient is required (up to 20). The optional note is sent with their invitations and omitted when blank.",
   "*Space:* `space` (or `clear`) prints a large visual separator in your DM.",
-  "*Block and request fields:* `block all` blocks every field; `requests all` makes every field request-only. `unblock all` and `remove requests all` remove those restrictions. `block p due desc` restricts those fields to Access holders; `unblock p` removes a restriction. `requests link due` sets fields to request-only. Edits from users without Access send a proposal for Access holders to approve or reject. `remove requests link` removes that restriction; `remove requests` removes all request-only restrictions. Blocked fields stay visible. Restriction changes are confirmed only to their editor.",
+  "*Block and request fields:* `block all` blocks every field; `requests all` makes every field request-only. `unblock all` and `remove requests all` remove optional restrictions; Owners always returns to request-only after unblocking. `block p due desc` restricts those fields to Access holders; `unblock p` removes a restriction. `requests link due` sets fields to request-only. Edits from users without Access send a proposal for Access holders to approve or reject. `remove requests link` removes that restriction; `remove requests` removes all optional request-only restrictions. Owners cannot be made unrestricted. Use `view blocked` or `view requests` in a task thread to inspect restrictions. Blocked fields stay visible. Restriction changes are confirmed only to their editor.",
   "*Complete:* `complete` completes a task. `incomplete` (or `reopen`) requests reopening it when you lack Access. Reply in the task's thread or specify its number, e.g. `123 complete`. Bare complete also works after selecting a single task; if several tasks were shown, use a thread or number. Numbers are automatic and non-consecutive.",
   "*Access:* `access me` adds yourself; `edit access me` replaces Access with yourself. `access @person @team` adds people allowed to complete or delete the task; `edit access @person` replaces that policy. The creator starts as a task owner; additional Access starts empty. Task owners always have management rights and are omitted from Access. Use `access all` for everyone. Task owners, accepted assignees, accepted collaborators, and anyone with Access can edit task details. Access changes require ownership or current Access. A viewer without ownership or Access using complete, incomplete, or delete sends a request to owners and Access holders; they approve/decline using its buttons, or `approve complete`, `approve incomplete`, `approve delete`, or the matching `deny` command in the task thread. Add an optional explanation, e.g. `deny reopen More testing is needed`. `viewPerms` separately controls visibility; assignments never grant private viewing permission.",
-  "*Owners:* `owner @person` adds task owners; `edit owner @person` replaces them. Only current owners can change ownership, and at least one owner must remain. `owner me` selects yourself. Owners and additional Access holders can complete, reopen and delete tasks, subject to viewing permission.",
+  "*Owners:* `owner @person` adds task owners; `edit owner @person` replaces them. Current owners can change ownership directly. Other viewers request owner changes for a current owner to approve; blocking Owners prevents those requests. At least one owner must remain. `owner me` selects yourself. Owners and additional Access holders can complete, reopen and delete tasks, subject to viewing permission.",
   "*Collaborate:* an accepted assignee can use `collab @person` to send a separate collaboration invitation. Recipients use its buttons or `collab accept` / `collab reject` in the task thread. `ls collab` lists accepted collaborations; collaborators are not assignees.",
   "*Withdraw requests:* `close` withdraws all your open completion, reopening, deletion, field-change and collaboration requests across tasks you can view. It removes pending request messages from recipients and updates your confirmations. Accepted collaborations and task assignments are kept. Bots cannot receive assignments or delegation.",
   "*List:* `ls me` includes your direct and current team assignments; `ls @person` shows direct assignments and `ls @team` shows team assignments. Each task arrives as a separate DM message. Reply to its thread to update it. Run `ls ?` for all filters or `?` for a brief introduction.",
@@ -77,6 +78,7 @@ export type TaskCommand =
     decision: { kind: "accept" | "reject" | "delegate"; assignees?: string[] };
   }
   | { kind: "print"; number?: number }
+  | { kind: "restrictions"; number?: number; mode: "blocked" | "requests" }
   | { kind: "close" }
   | { kind: "space" }
   | { kind: "collaborate"; number?: number; users: string[] }
@@ -808,6 +810,16 @@ export function parseTaskCommand(text: string): TaskCommand {
     .replace(/^\((\d+)\)(?=\s|$)/, "$1");
   if (command === "?") return { kind: "help", topic: "general" };
   if (/^(space|clear)$/i.test(command)) return { kind: "space" };
+  const restrictionView = /^(?:(\d+)\s+)?view\s+(blocked|requests)$/i.exec(command);
+  if (restrictionView) {
+    const number = restrictionView[1] ? numberValue(restrictionView[1]) : undefined;
+    if (restrictionView[1] && !number) return invalid("Use a valid task number.");
+    return {
+      kind: "restrictions",
+      ...(number ? { number } : {}),
+      mode: restrictionView[2].toLowerCase() as "blocked" | "requests",
+    };
+  }
   if (/^close$/i.test(command)) return { kind: "close" };
   if (/^ls\s+collab$/i.test(command)) {
     return { kind: "list", query: { kind: "collaborator" } };
@@ -914,13 +926,23 @@ export function parseTaskCommand(text: string): TaskCommand {
     if (!fields.length || fields.some((field) => !field)) {
       return invalid("Choose fields to request, e.g. requests link due.");
     }
+    const allFields = removing &&
+      (!words.length || (words.length === 1 && /^all$/i.test(words[0])));
+    if (removing && !allFields && fields.includes("owners")) {
+      return invalid(
+        "Owners must remain request-only. Use block owners to prevent requests.",
+      );
+    }
     return {
       kind: "update",
       ...(number ? { number } : {}),
       patch: {
         [
           !removing ? "requestFields" : "unrequestFields"
-        ]: [...new Set(fields as TaskField[])],
+        ]: [...new Set(fields as TaskField[])].filter((field) =>
+          !removing || field !== "owners"
+        ),
+        ...(allFields ? { keptOwnerRequests: true } : {}),
       },
     };
   }

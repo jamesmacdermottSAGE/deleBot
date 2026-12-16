@@ -94,17 +94,17 @@ Deno.test("BS7 request-only restrictions can be removed individually or all at o
   const n = f.task().number;
   await f.command("UCREATOR", `${n} requests link due phase`);
   await f.command("UCREATOR", `${n} remove requests LINK`);
-  assert(f.task().requestFields?.join() === "dueDate,phase");
+  assert(f.task().requestFields?.join() === "owners,dueDate,phase");
   await f.command("UALICE", `${n} remove requests`);
-  assert(f.task().requestFields?.length === 2);
+  assert(f.task().requestFields?.length === 3);
   await f.command("UCREATOR", `${n} REMOVE REQUESTS`);
-  assert(f.task().requestFields?.length === 0);
+  assert(f.task().requestFields?.join() === "owners");
   await f.command("UALICE", `${n} phase In testing`);
   assert(f.task().phase === "In testing");
   const parsed = parseTaskCommand("REMOVE  REQUESTS");
   assert(
     parsed.kind === "update" &&
-      parsed.patch.unrequestFields?.length === TASK_FIELDS.length,
+      parsed.patch.unrequestFields?.length === TASK_FIELDS.length - 1,
   );
 });
 

@@ -59,6 +59,14 @@ export function isTaskOwner(
   return taskOwners(task).includes(user);
 }
 
+export function taskRequestFields(
+  task: Pick<Task, "blockedFields" | "requestFields">,
+): NonNullable<Task["requestFields"]> {
+  return [...new Set([...task.requestFields ?? [], "owners" as const])].filter((field) =>
+    !task.blockedFields?.includes(field)
+  );
+}
+
 export function isActiveAssignee(
   task: Task,
   access: TaskAccess,

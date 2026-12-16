@@ -7,6 +7,7 @@ import {
   isTaskOwner,
   isTaskPermissions,
   taskOwners,
+  taskRequestFields,
 } from "./access.ts";
 import type { ClearField, TaskPatch, TaskSet } from "./commands.ts";
 import {
@@ -200,6 +201,7 @@ async function createTaskUnlocked(
     assignees: [...new Set(draft.assignees ?? [])],
     description: draft.description ?? "",
     phase: draft.completed ? "Complete" : draft.phase ?? "",
+    requestFields: ["owners"],
     dueDate: draft.dueDate ?? null,
     priority: draft.priority ?? null,
     completed: draft.completed ?? false,
@@ -326,6 +328,11 @@ export async function updateTaskUnlocked(
     throw new TaskAccessError("Only a task owner can add or replace owners.");
   }
   const manager = canManageTask(task, access);
+  if (patch.unrequestFields?.includes("owners")) {
+    throw new TaskCommandError(
+      "Owners must remain request-only. Block owners to prevent requests, or unblock owners to restore request-only changes.",
+    );
+  }
   const changesBlocks = patch.block !== undefined || patch.unblock !== undefined ||
     patch.requestFields !== undefined || patch.unrequestFields !== undefined;
   const editedFields = new Set([
@@ -336,7 +343,7 @@ export async function updateTaskUnlocked(
   ]);
   if (
     (changesBlocks ||
-      [...task.blockedFields ?? [], ...task.requestFields ?? []].some((field) =>
+      [...task.blockedFields ?? [], ...taskRequestFields(task)].some((field) =>
         editedFields.has(field)
       )) &&
     !manager
@@ -474,6 +481,7 @@ export async function updateTaskUnlocked(
       : {}),
   };
   Object.assign(next, replacements);
+  next.requestFields = taskRequestFields(next);
   next.owners = [...new Set(next.owners)];
   if (replacements.assignees?.length === 0) next.assignees = [context.userId];
   for (const field of clears) {

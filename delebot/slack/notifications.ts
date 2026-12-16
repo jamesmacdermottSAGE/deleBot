@@ -1,5 +1,11 @@
 import { formatTask, messageSections, replyBlocks } from "./messages.ts";
-import { retrySlack } from "./retry.ts";
+import {
+  checkSlackConnection,
+  isSlackConnectionFailure,
+  retrySlack,
+  SlackOperationError,
+  stopAfterSlackFailure,
+} from "./retry.ts";
 import { DefineDatastore, Schema } from "deno-slack-sdk/mod.ts";
 import type { SlackAPIClient } from "deno-slack-api/types.ts";
 import { canViewTask } from "../tasks/access.ts";
@@ -75,6 +81,7 @@ export interface NotificationResult {
 }
 
 export interface AssignmentInvitation {
+  renderedHash?: string;
   id: string;
   recipientId: string;
   status: "pending" | "accepted" | "rejected" | "delegated" | "cancelled";
@@ -707,7 +714,8 @@ async function reconcileInvitations(
       }
       invitation.messageRemoved = true;
       await store.save(batch);
-    } catch {
+    } catch (error) {
+      stopAfterSlackFailure(error);
       failed.add(invitation.recipientId);
     }
   }
@@ -877,7 +885,8 @@ async function notifyAssignmentsUnlocked(
       };
       await store.save(batch);
     }
-  } catch {
+  } catch (error) {
+    stopAfterSlackFailure(error);
     return { failed: ["delivery_state"], interactive };
   }
 
@@ -891,7 +900,8 @@ async function notifyAssignmentsUnlocked(
     ];
     try {
       await store.save(batch);
-    } catch {
+    } catch (error) {
+      stopAfterSlackFailure(error);
       failed.add("delivery_state");
     }
     return { failed: [...failed], interactive };
@@ -943,7 +953,8 @@ async function notifyAssignmentsUnlocked(
         batch.recipients = [...new Set([...batch.recipients, ...response.users])];
         batch.resolvedGroups.push(target);
       }
-    } catch {
+    } catch (error) {
+      stopAfterSlackFailure(error);
       failed.add(target);
     }
   }
@@ -959,7 +970,8 @@ async function notifyAssignmentsUnlocked(
   }
   try {
     await store.save(batch);
-  } catch {
+  } catch (error) {
+    stopAfterSlackFailure(error);
     return { failed: [...new Set([...failed, "delivery_state"])], interactive };
   }
 
@@ -1005,6 +1017,7 @@ async function notifyAssignmentsUnlocked(
       if (context.executionId) await context.prepareInteractivity?.();
       const dm = await client.conversations.open({ users: recipient });
       if (!dm.ok || !dm.channel?.id || !/^D[A-Z0-9]+$/.test(dm.channel.id)) {
+        checkSlackConnection(dm, "open direct message");
         context.reportFailure?.("open recipient DM", dm.error ?? "missing_dm", recipient);
         failed.add(recipient);
         continue;
@@ -1121,6 +1134,7 @@ async function notifyAssignmentsUnlocked(
           sent.error ?? "missing_timestamp",
           recipient,
         );
+        checkSlackConnection(sent, "send notification");
         failed.add(recipient);
         continue;
       }
@@ -1133,7 +1147,8 @@ async function notifyAssignmentsUnlocked(
       if (context.rememberTask) {
         try {
           await context.rememberTask(dm.channel.id, sent.ts, recipient, task.id);
-        } catch {
+        } catch (error) {
+          stopAfterSlackFailure(error);
           console.warn(
             JSON.stringify({ event: "assignment_context_save_failed", taskId: task.id }),
           );
@@ -1141,7 +1156,8 @@ async function notifyAssignmentsUnlocked(
       }
       try {
         await store.save(batch);
-      } catch {
+      } catch (error) {
+        stopAfterSlackFailure(error);
         return {
           failed: [
             ...new Set([
@@ -1155,7 +1171,28 @@ async function notifyAssignmentsUnlocked(
           interactive,
         };
       }
-    } catch {
+    } catch (error) {
+      if (isSlackConnectionFailure(error)) {
+        return {
+          failed: [
+            ...new Set([
+              ...failed,
+              recipient,
+              ...batch.recipients.filter((user) =>
+                !batch.delivered.includes(user) && !batch.cancelled.includes(user)
+              ),
+            ]),
+          ],
+          interactive,
+          issues: [{
+            operation: error instanceof SlackOperationError
+              ? error.operation
+              : "deliver assignment",
+            code: String((error as { code: string }).code),
+            target: recipient,
+          }],
+        };
+      }
       failed.add(recipient);
     }
   }
@@ -1171,20 +1208,35 @@ export async function notifyAssignments(
   store: NotificationStore,
   context: NotificationContext = {},
 ): Promise<NotificationResult> {
-  return await withKeyLock(task.id, () =>
-    withKeyLock(
-      `delivery:${task.id}:${eventKey}`,
-      () =>
-        notifyAssignmentsUnlocked(
-          task,
-          assigned,
-          eventKey,
-          workspaceId,
-          client,
-          store,
-          context,
-        ),
-    ));
+  try {
+    return await withKeyLock(task.id, () =>
+      withKeyLock(
+        `delivery:${task.id}:${eventKey}`,
+        () =>
+          notifyAssignmentsUnlocked(
+            task,
+            assigned,
+            eventKey,
+            workspaceId,
+            client,
+            store,
+            context,
+          ),
+      ));
+  } catch (error) {
+    if (!isSlackConnectionFailure(error)) throw error;
+    return {
+      failed: ["delivery_state"],
+      interactive: !!context.executionId,
+      issues: [{
+        operation: error instanceof SlackOperationError
+          ? error.operation
+          : "read assignment state",
+        code: String((error as { code: string }).code),
+        target: "delivery_state",
+      }],
+    };
+  }
 }
 
 export async function notifyTaskAssignments(
@@ -1221,6 +1273,15 @@ export async function notifyTaskAssignments(
     );
     interactive ||= delivery.interactive;
     for (const target of delivery.failed) failed.add(target);
+    for (const issue of delivery.issues ?? []) {
+      if (
+        !issues.some((item) =>
+          item.operation === issue.operation && item.code === issue.code &&
+          item.target === issue.target
+        )
+      ) issues.push(issue);
+    }
+    if (delivery.issues?.some(isSlackConnectionFailure)) break;
   }
   return { failed: [...failed], interactive, ...(issues.length ? { issues } : {}) };
 }

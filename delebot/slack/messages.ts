@@ -134,7 +134,7 @@ function permissions(
   teamNames: Record<string, string>,
 ): string {
   if (ids === undefined) return "Existing task access";
-  if (!ids.length) return "None";
+  if (!ids.length) return "";
   if (ids.length === 1 && ids[0] === "all") return "All";
   return ids.map((id) =>
     /^S/.test(id)

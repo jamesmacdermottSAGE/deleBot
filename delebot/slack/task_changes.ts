@@ -1,6 +1,34 @@
 import { type Task, TASK_FIELDS } from "../tasks/models.ts";
 import { formatDueDate } from "../tasks/commands.ts";
-import { taskOwners } from "../tasks/access.ts";
+import { taskOwners, taskRequestFields } from "../tasks/access.ts";
+
+function escape(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+export function taskFieldValue(field: string, value: unknown): string {
+  if (
+    value === null || value === undefined || value === "" ||
+    (Array.isArray(value) && !value.length)
+  ) return "";
+  if (
+    ["owners", "assignees", "editPerms", "viewPerms"].includes(field) &&
+    Array.isArray(value)
+  ) {
+    return value.map((id) =>
+      id === "all"
+        ? "everyone"
+        : /^[UW][A-Z0-9]+$/.test(id)
+        ? `<@${id}>`
+        : /^S[A-Z0-9]+$/.test(id)
+        ? `<!subteam^${id}>`
+        : escape(String(id))
+    ).join(", ");
+  }
+  if (field === "dueDate") return escape(formatDueDate(String(value)));
+  const text = Array.isArray(value) ? value.join(", ") : String(value);
+  return escape(text.length > 1000 ? text.slice(0, 1000) + "…" : text);
+}
 
 export function taskFieldName(field: string): string {
   return ({
@@ -55,13 +83,24 @@ export function describeTaskChanges(before: Task, after: Task): string {
     if (field === "owners" && taskOwners(before).join() === taskOwners(after).join()) {
       continue;
     }
+    if (
+      field === "editPerms" &&
+      JSON.stringify(
+          (before.editPerms ?? []).filter((id) => !taskOwners(after).includes(id)),
+        ) === JSON.stringify(after.editPerms ?? [])
+    ) continue;
     if (JSON.stringify(before[field]) === JSON.stringify(after[field])) continue;
     if (
       field === "phase" &&
       ((!before.phase && !after.phase) || before.completed !== after.completed)
     ) continue;
     if (field === "blockedFields" || field === "requestFields") {
-      const previous = before[field] ?? [], current = after[field] ?? [];
+      const previous = field === "requestFields"
+        ? taskRequestFields(before)
+        : before[field] ?? [];
+      const current = field === "requestFields"
+        ? taskRequestFields(after)
+        : after[field] ?? [];
       const added = current.filter((f) => !previous.includes(f)).map(taskFieldName).join(
         ", ",
       );
@@ -95,7 +134,37 @@ export function describeTaskChanges(before: Task, after: Task): string {
           ? `Due date updated to ${formatDueDate(after.dueDate)}`
           : "Due date cleared",
       );
-    } else changes.push(`${label} updated`);
+    } else if (field === "assignees") {
+      const added = after.assignees.filter((id) => !before.assignees.includes(id));
+      const removed = before.assignees.filter((id) => !after.assignees.includes(id));
+      const accepted = added.filter((id) =>
+        after.assignmentResponses?.[id]?.status === "accepted"
+      );
+      const pending = added.filter((id) => !accepted.includes(id));
+      if (accepted.length) changes.push(`Assigned to ${taskFieldValue(field, accepted)}`);
+      if (pending.length) {
+        changes.push(
+          `Invited ${taskFieldValue(field, pending)} to accept the assignment`,
+        );
+      }
+      if (removed.length) changes.push(`Unassigned ${taskFieldValue(field, removed)}`);
+    } else if (field === "owners") {
+      const added = taskOwners(after).filter((id) => !taskOwners(before).includes(id));
+      const removed = taskOwners(before).filter((id) => !taskOwners(after).includes(id));
+      if (added.length) {
+        changes.push(
+          `Added ${taskFieldValue(field, added)} as ${
+            added.length === 1 ? "an owner" : "owners"
+          }`,
+        );
+      }
+      if (removed.length) {
+        changes.push(`Removed ${taskFieldValue(field, removed)} from ownership`);
+      }
+    } else {
+      const value = taskFieldValue(field, after[field]);
+      changes.push(value ? `${label} set to ${value}` : `${label} cleared`);
+    }
   }
   return changes.length ? changes.join(". ") : "No fields changed";
 }

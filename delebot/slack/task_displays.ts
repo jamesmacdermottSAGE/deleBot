@@ -1,4 +1,9 @@
-import { retrySlack } from "./retry.ts";
+import { checkSlackConnection, retrySlack, stopAfterSlackFailure } from "./retry.ts";
+import {
+  assignmentNoticeKeys,
+  assignmentNoticeSubjects,
+  assignmentUpdateText,
+} from "./assignment_updates.ts";
 import { withKeyLock } from "../tasks/mutation.ts";
 import { SlackTaskRepository } from "../tasks/repository.ts";
 import { SlackDmContexts } from "./dm_context.ts";
@@ -60,11 +65,16 @@ export const TaskDisplaysDatastore = DefineDatastore({
     part: { type: Schema.types.integer },
     thread_ts: { type: Schema.types.string },
     kind: { type: Schema.types.string },
+    assignment_keys: { type: Schema.types.array, items: { type: Schema.types.string } },
+    notice_actor: { type: Schema.types.string },
+    rendered_text: { type: Schema.types.string },
+    rendered_hash: { type: Schema.types.string },
   },
 });
 export interface TaskUpdateNotice {
   before?: Task;
   acceptedUserId?: string;
+  respondedUserId?: string;
   eventKey: string;
   text: string;
   sourceChannel: string;
@@ -214,7 +224,7 @@ export class SlackTaskDisplays implements TaskDisplays {
             expression: "#task = :task",
             expression_attributes: { "#task": "task_id" },
             expression_values: { ":task": task.id },
-            limit: 100,
+            limit: 1000,
             ...(notificationCursor ? { cursor: notificationCursor } : {}),
           }),
       );
@@ -230,7 +240,8 @@ export class SlackTaskDisplays implements TaskDisplays {
         let batch: NotificationBatch | null;
         try {
           batch = store.fromRecord(item, item.id);
-        } catch {
+        } catch (error) {
+          stopAfterSlackFailure(error);
           recoverLegacy = false;
           continue;
         }
@@ -254,6 +265,7 @@ export class SlackTaskDisplays implements TaskDisplays {
     const workspaceId = [...invitations.values()].find(({ batch }) => batch.workspaceId)
       ?.batch.workspaceId;
     const rows: Record<string, unknown>[] = [];
+    let legacyMigrated = false, legacyComplete = true;
     const cursors = new Set<string>();
     let cursor: string | undefined;
     do {
@@ -265,13 +277,16 @@ export class SlackTaskDisplays implements TaskDisplays {
             expression: "#task = :task",
             expression_attributes: { "#task": "task_id" },
             expression_values: { ":task": task.id },
-            limit: 100,
+            limit: 1000,
             ...(cursor ? { cursor } : {}),
           }),
       );
       if (!page.ok || !Array.isArray(page.items)) {
         throw new Error("Cannot load displayed task messages.");
       }
+      legacyMigrated ||= page.items.some((row) =>
+        row.id === `legacy:${task.id}` && row.kind === "migration"
+      );
       rows.push(
         ...page.items.filter((row) =>
           row.kind !== "deletion-notice" && row.kind !== "removed" &&
@@ -284,52 +299,57 @@ export class SlackTaskDisplays implements TaskDisplays {
     } while (cursor);
     cursor = undefined;
     cursors.clear();
-    do {
-      const page = await retrySlack(
-        "task_displays.query",
-        () =>
-          this.client.apps.datastore.query({
-            datastore: "task_conversations",
-            expression: "contains(#tasks, :task)",
-            expression_attributes: { "#tasks": "task_ids" },
-            expression_values: { ":task": task.id },
-            limit: 100,
-            ...(cursor ? { cursor } : {}),
-          }),
-      );
-      if (!page.ok || !Array.isArray(page.items)) {
-        console.warn(
-          JSON.stringify({ event: "legacy_context_query_failed", taskId: task.id }),
+    if (!legacyMigrated && recoverLegacy) {
+      do {
+        const page = await retrySlack(
+          "task_displays.query",
+          () =>
+            this.client.apps.datastore.query({
+              datastore: "task_conversations",
+              expression: "contains(#tasks, :task)",
+              expression_attributes: { "#tasks": "task_ids" },
+              expression_values: { ":task": task.id },
+              limit: 1000,
+              ...(cursor ? { cursor } : {}),
+            }),
         );
-        break;
-      }
-      for (const context of recoverLegacy ? page.items : []) {
-        if (context.message_kind !== undefined && context.message_kind !== "card") {
-          continue;
+        if (!page.ok || !Array.isArray(page.items)) {
+          legacyComplete = false;
+          console.warn(
+            JSON.stringify({ event: "legacy_context_query_failed", taskId: task.id }),
+          );
+          break;
         }
-        if (
-          typeof context.id !== "string" || !Array.isArray(context.task_ids) ||
-          !context.task_ids.includes(task.id)
-        ) continue;
-        const match = /^([DG][A-Z0-9]+):(\d+\.\d+):([UW][A-Z0-9]+)$/.exec(context.id);
-        if (
-          !match || context.user_id !== match[3] ||
-          rows.some((row) => row.channel_id === match[1] && row.message_ts === match[2])
-        ) continue;
-        rows.push({
-          task_id: task.id,
-          channel_id: match[1],
-          message_ts: match[2],
-          user_id: match[3],
-          part: 0,
-          legacy: true,
-          combined: context.task_ids.length > 1,
-        });
-      }
-      cursor = page.next_cursor || page.response_metadata?.next_cursor || undefined;
-      if (cursor && cursors.has(cursor)) throw new Error("Repeated task context cursor.");
-      if (cursor) cursors.add(cursor);
-    } while (cursor);
+        for (const context of recoverLegacy ? page.items : []) {
+          if (context.message_kind !== undefined && context.message_kind !== "card") {
+            continue;
+          }
+          if (
+            typeof context.id !== "string" || !Array.isArray(context.task_ids) ||
+            !context.task_ids.includes(task.id)
+          ) continue;
+          const match = /^([DG][A-Z0-9]+):(\d+\.\d+):([UW][A-Z0-9]+)$/.exec(context.id);
+          if (
+            !match || context.user_id !== match[3] ||
+            rows.some((row) => row.channel_id === match[1] && row.message_ts === match[2])
+          ) continue;
+          rows.push({
+            task_id: task.id,
+            channel_id: match[1],
+            message_ts: match[2],
+            user_id: match[3],
+            part: 0,
+            legacy: true,
+            combined: context.task_ids.length > 1,
+          });
+        }
+        cursor = page.next_cursor || page.response_metadata?.next_cursor || undefined;
+        if (cursor && cursors.has(cursor)) {
+          throw new Error("Repeated task context cursor.");
+        }
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+    }
     const accessCache = new Map<string, ReturnType<typeof this.loadAccess>>();
     const loadAccess = (user: string, workspace = workspaceId) => {
       const key = `${user}:${workspace ?? ""}`;
@@ -339,13 +359,77 @@ export class SlackTaskDisplays implements TaskDisplays {
       return accessCache.get(key)!;
     };
     let failed = 0;
+    const reflected = new Set<string>();
+    for (const row of rows) {
+      if (
+        task.deleted || row.kind !== "assignment-update" ||
+        !Array.isArray(row.assignment_keys) || !row.assignment_keys.every((key) =>
+          typeof key === "string"
+        ) || typeof row.channel_id !== "string" || typeof row.message_ts !== "string" ||
+        typeof row.user_id !== "string" || !row.channel_id.startsWith("D")
+      ) continue;
+      try {
+        const access = await loadAccess(row.user_id);
+        if (!canAccessTask(task, access)) {
+          const removed = await this.client.chat.delete({
+            channel: row.channel_id,
+            ts: row.message_ts,
+          });
+          if (!removed.ok && removed.error !== "message_not_found") failed++;
+          continue;
+        }
+        if (!isTaskOwner(task, access.userId) && !isActiveAssignee(task, access, true)) {
+          continue;
+        }
+        const text = assignmentUpdateText(
+          task,
+          row.assignment_keys,
+          row.user_id,
+          isActiveAssignee(task, access, true),
+          typeof row.notice_actor === "string" ? row.notice_actor : undefined,
+        );
+        if (!text) continue;
+        if (row.rendered_text !== text) {
+          const result = await this.client.chat.update({
+            channel: row.channel_id,
+            ts: row.message_ts,
+            text,
+            blocks: replyBlocks(text, row.channel_id),
+            unfurl_links: false,
+            unfurl_media: false,
+          });
+          if (
+            !result.ok && result.error !== "message_not_modified" &&
+            result.error !== "message_not_found"
+          ) {
+            failed++;
+            continue;
+          }
+          if (result.error === "message_not_found") continue;
+          await this.client.apps.datastore.put({
+            datastore: TaskDisplaysDatastore.name,
+            item: { ...row, rendered_text: text },
+          });
+        }
+        if (
+          notice?.respondedUserId &&
+          assignmentNoticeSubjects(task, row.assignment_keys).some((subject) =>
+            subject.user === notice.respondedUserId
+          )
+        ) reflected.add(row.user_id);
+      } catch (error) {
+        stopAfterSlackFailure(error);
+        failed++;
+      }
+    }
     const suppressed = task.deleted
       ? await this.collapseDeletedCopies(task, rows)
       : new Set<string>();
     for (const row of rows) {
       if (suppressed.has(`${row.channel_id}:${row.message_ts}`)) continue;
       if (
-        !task.deleted && ["update", "notice", "invitation"].includes(String(row.kind))
+        !task.deleted &&
+        ["update", "notice", "invitation", "assignment-update"].includes(String(row.kind))
       ) continue;
       if (invitations.has(`${row.channel_id}:${row.message_ts}`)) continue;
       if (
@@ -369,6 +453,8 @@ export class SlackTaskDisplays implements TaskDisplays {
         const text = row.combined
           ? "This task list has changed. Send ls again for current task cards."
           : parts[row.part as number];
+        const hash = text ? await messageHash(text) : undefined;
+        if (hash && row.rendered_hash === hash && !row.legacy) continue;
         const deletionText = maySeeIdentity
           ? `${taskTitle(task)}\n\n🗑️ Deleted${
             task.deletedBy ? ` by <@${task.deletedBy}>` : ""
@@ -408,6 +494,7 @@ export class SlackTaskDisplays implements TaskDisplays {
           ...(row.legacy ? ["cant_update_message", "cant_delete_message"] : []),
         ];
         if (!result.ok && !ignored.includes(result.error ?? "")) {
+          checkSlackConnection(result, "refresh task card");
           failed++;
           console.warn(
             JSON.stringify({
@@ -419,6 +506,16 @@ export class SlackTaskDisplays implements TaskDisplays {
             }),
           );
         }
+        if (
+          hash && typeof row.id === "string" &&
+          (result.ok || result.error === "message_not_modified")
+        ) {
+          const saved = await this.client.apps.datastore.put({
+            datastore: TaskDisplaysDatastore.name,
+            item: { ...row, rendered_hash: hash },
+          });
+          if (!saved.ok) failed++;
+        }
         if (result.ok && row.legacy && !row.combined && visible && text) {
           await this.track(
             task.id,
@@ -428,13 +525,16 @@ export class SlackTaskDisplays implements TaskDisplays {
             row.part as number,
           );
         }
-      } catch {
+      } catch (error) {
+        stopAfterSlackFailure(error);
         failed++;
       }
     }
+    const changedBatches = new Map<string, NotificationBatch>();
     for (const { batch, invitation } of invitations.values()) {
       if (suppressed.has(`${invitation.channelId}:${invitation.messageTs}`)) continue;
       if (invitation.status !== "pending" || invitation.messageRemoved) continue;
+      if (invitation.modalId) continue;
       try {
         if (task.deleted) {
           const access = await loadAccess(invitation.recipientId, batch.workspaceId)
@@ -457,11 +557,7 @@ export class SlackTaskDisplays implements TaskDisplays {
           ) failed++;
           continue;
         }
-        const access = await this.loadAccess(
-          task,
-          invitation.recipientId,
-          batch.workspaceId,
-        );
+        const access = await loadAccess(invitation.recipientId, batch.workspaceId);
         if (!canAccessTask(task, access)) {
           const removed = await this.client.chat.delete({
             channel: invitation.channelId!,
@@ -520,6 +616,8 @@ export class SlackTaskDisplays implements TaskDisplays {
           contextualInvitation,
           access.teamNames,
         );
+        const hash = await messageHash(`${text}:${invitation.modalNonce ?? ""}`);
+        if (notice && invitation.renderedHash === hash) continue;
         const result = await this.client.chat.update({
           channel: invitation.channelId!,
           ts: invitation.messageTs!,
@@ -528,11 +626,23 @@ export class SlackTaskDisplays implements TaskDisplays {
           unfurl_links: false,
           unfurl_media: false,
         });
-        if (!result.ok && result.error !== "message_not_modified") failed++;
-      } catch {
+        if (
+          !result.ok &&
+          !["message_not_modified", "message_not_found"].includes(result.error ?? "")
+        ) failed++;
+        else {
+          const changed = invitation.renderedHash !== hash ||
+            result.error === "message_not_found";
+          invitation.renderedHash = hash;
+          if (result.error === "message_not_found") invitation.messageRemoved = true;
+          if (changed) changedBatches.set(batch.id, batch);
+        }
+      } catch (error) {
+        stopAfterSlackFailure(error);
         failed++;
       }
     }
+    for (const batch of changedBatches.values()) await store.save(batch);
     if (notice && this.client.chat.postMessage) {
       const destinations = new Map<
         string,
@@ -615,7 +725,8 @@ export class SlackTaskDisplays implements TaskDisplays {
               throw new Error("Cannot open update DM.");
             }
             destinations.set(user, { channel: dm.channel.id, thread: "", user });
-          } catch {
+          } catch (error) {
+            stopAfterSlackFailure(error);
             failed++;
           }
         }
@@ -623,6 +734,7 @@ export class SlackTaskDisplays implements TaskDisplays {
       const sentDestinations = new Set<string>();
       for (const destination of destinations.values()) {
         if (notice.actorId === destination.user) continue;
+        if (reflected.has(destination.user)) continue;
         if (
           !notice.directMessage && newlyInvited.has(destination.user) &&
           !notice.notifyNewAssignees
@@ -633,14 +745,27 @@ export class SlackTaskDisplays implements TaskDisplays {
         ) continue;
         try {
           const access = await loadAccess(destination.user);
-          const added = notice.before
-            ? task.assignees.filter((id) => !notice.before!.assignees.includes(id))
+          const assignmentKeys = notice.before
+            ? assignmentNoticeKeys(task, notice.before, notice.eventKey)
             : [];
-          const addedNames = added.map((id) =>
-            /^[UW]/.test(id) ? `<@${id}>` : id === "all" ? "Everyone" : `Team ${id}`
-          ).join(", ");
-          const noticeText = notice.accessGrantedTo?.includes(destination.user) &&
-              canManageTask({ ...task, deleted: false }, access)
+          const assignmentText = assignmentKeys.length
+            ? assignmentUpdateText(
+              task,
+              assignmentKeys,
+              destination.user,
+              isActiveAssignee(task, access, true),
+              notice.actorId,
+            )
+            : "";
+          const newOwner = notice.before &&
+            !isTaskOwner(notice.before, destination.user) &&
+            isTaskOwner(task, destination.user);
+          const noticeText = newOwner
+            ? `👑 You have been added as an owner of ${taskTitle(task)}${
+              notice.actorId ? ` by <@${notice.actorId}>` : ""
+            }.`
+            : notice.accessGrantedTo?.includes(destination.user) &&
+                canManageTask({ ...task, deleted: false }, access)
             ? `🔑 You have been granted Access to ${taskTitle(task)}.`
             : notice.before && isActiveAssignee(notice.before, access, true) &&
                 !isActiveAssignee(task, access)
@@ -652,10 +777,8 @@ export class SlackTaskDisplays implements TaskDisplays {
             ? `👥 <@${notice.acceptedUserId}> accepted ${
               taskTitle(task)
             } and joined you as a fellow assignee.`
-            : added.length && isActiveAssignee(task, access, true)
-            ? `👥 ${addedNames} ${added.length === 1 ? "has" : "have"} been invited to ${
-              taskTitle(task)
-            }. You remain assigned.`
+            : assignmentText
+            ? assignmentText
             : notice.text;
           if (
             task.deleted && notice.directMessage &&
@@ -686,7 +809,10 @@ export class SlackTaskDisplays implements TaskDisplays {
               }),
           );
           if (!saved.ok) throw new Error("Cannot check update delivery.");
-          if (!deletionNotice && saved.item?.kind === "update") continue;
+          if (
+            !deletionNotice &&
+            ["update", "assignment-update"].includes(String(saved.item?.kind))
+          ) continue;
           if (
             deletionNotice && saved.item?.kind === "deletion-notice" &&
             saved.item.task_id === task.id &&
@@ -766,7 +892,14 @@ export class SlackTaskDisplays implements TaskDisplays {
                   : {
                     id,
                     task_id: task.id,
-                    kind: "update",
+                    kind: assignmentText && !newOwner ? "assignment-update" : "update",
+                    ...(assignmentText && !newOwner
+                      ? {
+                        assignment_keys: assignmentKeys,
+                        notice_actor: notice.actorId ?? "",
+                        rendered_text: noticeText,
+                      }
+                      : {}),
                     channel_id: destination.channel,
                     message_ts: result.ts,
                     user_id: destination.user,
@@ -785,15 +918,23 @@ export class SlackTaskDisplays implements TaskDisplays {
                 task.id,
               );
             }
-          } catch {
+          } catch (error) {
+            stopAfterSlackFailure(error);
             console.warn(
               JSON.stringify({ event: "update_context_save_failed", taskId: task.id }),
             );
           }
-        } catch {
+        } catch (error) {
+          stopAfterSlackFailure(error);
           failed++;
         }
       }
+    }
+    if (!failed && !legacyMigrated && legacyComplete && recoverLegacy) {
+      await this.client.apps.datastore.put({
+        datastore: TaskDisplaysDatastore.name,
+        item: { id: `legacy:${task.id}`, task_id: task.id, kind: "migration" },
+      });
     }
     return failed;
   }
@@ -821,7 +962,7 @@ export class SlackTaskDisplays implements TaskDisplays {
               expression: "#channel = :channel",
               expression_attributes: { "#channel": "channel_id" },
               expression_values: { ":channel": channel },
-              limit: 100,
+              limit: 1000,
               ...(cursor ? { cursor } : {}),
             }),
         );
@@ -872,4 +1013,12 @@ export class SlackTaskDisplays implements TaskDisplays {
     }
     return suppressed;
   }
+}
+
+async function messageHash(text: string): Promise<string> {
+  return [
+    ...new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+    ),
+  ].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

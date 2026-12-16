@@ -83,7 +83,7 @@ Deno.test("BS8 creators are owners and do not need redundant explicit Access", a
   await f.command("UCREATOR", "task Ownership");
   assert(f.task().owners?.join() === "UCREATOR" && f.task().editPerms?.length === 0);
   assert(formatTask(f.task()).includes("*Owners:* <@UCREATOR>"));
-  assert(formatTask(f.task()).includes("*Access:* None"));
+  assert(formatTask(f.task()).includes("*Access:* \n"));
   await f.command("UCREATOR", `${f.task().number} access me`);
   assert(
     f.task().editPerms?.length === 0 &&
@@ -106,7 +106,7 @@ Deno.test("BS8 additional Access permits editing without granting task ownership
   await f.command("UALICE", `${f.task().number} owner me`);
   assert(
     f.task().owners?.join() === "UCREATOR" &&
-      f.posts.at(-1)!.text.includes("Only a task owner"),
+      f.posts.at(-1)!.text.includes("Changes requested"),
   );
   await f.command("UALICE", `${f.task().number} complete`);
   assert(f.task().completed);
@@ -158,12 +158,11 @@ Deno.test("BS8 a new accepted assignee is introduced to existing assignees", asy
   await f.command("UCREATOR", "task Shared assign <@UALICE>");
   assert((await f.assignment("UALICE", ASSIGNMENT_ACCEPT)).ok);
   await f.command("UCREATOR", `${f.task().number} assign <@UBOB>`);
-  const before = f.posts.length;
   assert((await f.assignment("UBOB", ASSIGNMENT_ACCEPT)).ok);
   assert(
-    f.posts.slice(before).some((post) =>
+    f.updates.some((post) =>
       post.channel === "DUALICE" && post.text.includes("<@UBOB>") &&
-      post.text.includes("fellow assignee")
+      post.text.includes("is also an assignee")
     ),
   );
 });
@@ -218,7 +217,10 @@ Deno.test("BS8 all-field restriction commands include every field and remain rem
     const command = parseTaskCommand(`${verb.toUpperCase()} ALL`);
     assert(command.kind === "update");
     const values = Object.values(command.patch)[0];
-    assert(Array.isArray(values) && values.length === TASK_FIELDS.length);
+    assert(
+      Array.isArray(values) &&
+        values.length === TASK_FIELDS.length - (verb === "remove requests" ? 1 : 0),
+    );
   }
   const f = slackFixture(true);
   await f.command("UCREATOR", "task Restricted assign <@UALICE>");
@@ -232,7 +234,7 @@ Deno.test("BS8 all-field restriction commands include every field and remain rem
   assert((await f.participation("UCREATOR", REQUEST_APPROVE)).ok);
   assert(f.task().priority === 1);
   await f.command("UCREATOR", `${f.task().number} remove requests all`);
-  assert(f.task().requestFields?.length === 0);
+  assert(f.task().requestFields?.join() === "owners");
 });
 
 Deno.test("BS8 recipients must be active human workspace members, excluding Slack system accounts", async () => {

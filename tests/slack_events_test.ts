@@ -982,7 +982,7 @@ Deno.test("name-only creation and combined thread updates show current fields an
       posts.at(-1)!.text.includes("updated") &&
       posts.at(-1)!.text.includes("Review PRs") &&
       !posts.at(-1)!.text.includes("*Assignees:*") &&
-      !posts.at(-1)!.text.includes("https://b.example"),
+      posts.at(-1)!.text.includes("https://b.example"),
   );
   assert(openedDms.join() === "UJAMES");
   assert(
@@ -1111,8 +1111,8 @@ Deno.test("print reprints current task details without editing or assigning it",
   );
   assert(
     posts.at(-1)!.text.startsWith("📝 *Print example*") &&
-      posts.at(-1)!.text.includes("updated") &&
-      !posts.at(-1)!.text.includes("Current description"),
+      posts.at(-1)!.text.includes("set to") &&
+      posts.at(-1)!.text.includes("Current description"),
   );
   const writes = repo.writes;
   await handleMessage(

@@ -8,11 +8,11 @@ Deno.test("requests configures restrictions and remove requests releases them", 
   await f.command("UCREATOR", "task Protected assign <@UALICE>");
   const number = f.task().number;
   await f.command("UCREATOR", `${number} requests link`);
-  assert(f.task().requestFields?.join() === "links");
+  assert(f.task().requestFields?.join() === "owners,links");
   await f.command("UALICE", `${number} requests due`);
-  assert(f.task().requestFields?.join() === "links");
+  assert(f.task().requestFields?.join() === "owners,links");
   await f.command("UCREATOR", `${number} remove requests link`);
-  assert(f.task().requestFields?.length === 0);
+  assert(f.task().requestFields?.join() === "owners");
 });
 
 Deno.test("repeated deletion refreshes update existing DMs without a new notification", async () => {

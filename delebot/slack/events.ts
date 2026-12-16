@@ -1,5 +1,10 @@
 import { TaskLockTimeoutError } from "../tasks/mutation.ts";
-import { changesOnlyRestrictions, describeTaskChanges } from "./task_changes.ts";
+import { isSlackConnectionFailure } from "./retry.ts";
+import {
+  changesOnlyRestrictions,
+  describeTaskChanges,
+  taskFieldName,
+} from "./task_changes.ts";
 import { validateHumanRecipients } from "./recipients.ts";
 import { deliveryFailureText, storageFailureText } from "./errors.ts";
 import { delegationEndpoint } from "./delegation_dispatch.ts";
@@ -18,7 +23,12 @@ import {
   runMaintenance,
 } from "./maintenance.ts";
 import { taskAccessLoader } from "./access_context.ts";
-import { canManageTask, taskReferencedTeamIds } from "../tasks/access.ts";
+import {
+  canManageTask,
+  isTaskOwner,
+  taskReferencedTeamIds,
+  taskRequestFields,
+} from "../tasks/access.ts";
 import { taskOwners } from "../tasks/access.ts";
 import {
   closeTaskRequests,
@@ -268,6 +278,7 @@ export async function handleMessage(
   };
   let privateReply = false;
   let interactive = false;
+  let deliveryStopped = false;
   let shownTaskIds: string[] | undefined;
   let replyTaskIds: string[][] | undefined;
   let changedTask: Task | undefined;
@@ -351,7 +362,7 @@ export async function handleMessage(
   } else if (
     command.kind === "create" || command.kind === "list" || command.kind === "update" ||
     command.kind === "delete" || command.kind === "response" ||
-    command.kind === "print" ||
+    command.kind === "print" || command.kind === "restrictions" ||
     command.kind === "collaborate" || command.kind === "collaboration-response" ||
     command.kind === "approval-response" || command.kind === "field-request"
   ) {
@@ -486,7 +497,7 @@ export async function handleMessage(
             ? tasks.map((task) => formatTask(task, teamNames))
             : ["No tasks found."]);
         replyTaskIds = tasks.map((task) => [task.id]);
-      } else if (command.kind === "print") {
+      } else if (command.kind === "print" || command.kind === "restrictions") {
         const task = await resolveDmTarget(
           command.number,
           context,
@@ -500,9 +511,18 @@ export async function handleMessage(
             : event.message_ts,
         );
         shownTaskIds = [task.id];
-        listedTasks = [task];
-        hasTaskCards = true;
-        replies = [formatTask(task, teamNames, false)];
+        identifiedTask = task;
+        listedTasks = command.kind === "print" ? [task] : [];
+        hasTaskCards = command.kind === "print";
+        replies = command.kind === "print" ? [formatTask(task, teamNames, false)] : [
+          `${taskTitle(task)}\n\n${
+            command.mode === "blocked" ? "Blocked fields" : "Request-only fields"
+          }: ${
+            (command.mode === "blocked"
+              ? task.blockedFields ?? []
+              : taskRequestFields(task)).map(taskFieldName).join(", ") || "None"
+          }.`,
+        ];
       } else if (command.kind === "delete") {
         const target = await resolveDmTarget(
           command.number,
@@ -654,17 +674,19 @@ export async function handleMessage(
             ? command.requestId ?? uniqueRequest(target, command.kindOfAction)
             : undefined;
           approvalResponseId = approvalRequestId;
-          const requestedFields =
-            command.kind === "update" && !canManageTask(target, access)
-              ? TASK_FIELDS.filter((field) =>
-                Object.hasOwn(command.patch, field) ||
-                Object.hasOwn(command.patch.set ?? {}, field) ||
-                command.patch.clear?.includes(field as never) ||
-                (field === "editPerms" && command.patch.matchPerms)
-              )
-              : [];
+          const requestedFields = command.kind === "update"
+            ? TASK_FIELDS.filter((field) =>
+              Object.hasOwn(command.patch, field) ||
+              Object.hasOwn(command.patch.set ?? {}, field) ||
+              command.patch.clear?.includes(field as never) ||
+              (field === "editPerms" && command.patch.matchPerms)
+            )
+            : [];
           const needsFieldApproval = requestedFields.some((field) =>
-            target.requestFields?.includes(field)
+            taskRequestFields(target).includes(field) &&
+            (field === "owners"
+              ? !isTaskOwner(target, access.userId)
+              : !canManageTask(target, access))
           );
           if (
             needsFieldApproval &&
@@ -680,7 +702,9 @@ export async function handleMessage(
           const result = needsFieldApproval && command.kind === "update"
             ? await requestTaskFields(
               target,
-              requestedFields.filter((field) => target.requestFields?.includes(field)),
+              requestedFields.filter((field) =>
+                taskRequestFields(target).includes(field)
+              ),
               context,
               repository,
               access,
@@ -798,6 +822,10 @@ export async function handleMessage(
               : "Assignment rejected";
           }
           if (command.kind === "update") {
+            if (command.patch.keptOwnerRequests) {
+              acknowledgement +=
+                ". Owners remain request-only; this restriction cannot be removed";
+            }
             const alreadyOwners = [
               ...command.patch.editPerms ?? [],
               ...command.patch.set?.editPerms ?? [],
@@ -866,11 +894,32 @@ export async function handleMessage(
         if (
           command.kind !== "create" &&
           !(command.kind === "update" && identifiedTask &&
-            changesOnlyRestrictions(identifiedTask, task)) &&
+            (changesOnlyRestrictions(identifiedTask, task) ||
+              Object.keys(command.patch).every((key) =>
+                [
+                  "block",
+                  "unblock",
+                  "requestFields",
+                  "unrequestFields",
+                  "keptOwnerRequests",
+                ].includes(key)
+              ))) &&
           !acknowledgement.startsWith("Field change requested")
         ) {
           updateNotice = replies[0] +
             (command.kind === "update" ? ` Amended by <@${event.user_id}>.` : "");
+          if (command.kind === "response") {
+            updateNotice = `${
+              command.decision.kind === "accept" ? "✅" : "❌"
+            } <@${event.user_id}> ${
+              task.assignmentResponses?.[event.user_id]?.status === "rejected" ||
+                command.decision.kind === "reject"
+                ? "rejected"
+                : command.decision.kind === "accept"
+                ? "accepted"
+                : "delegated"
+            } the assignment on ${taskTitle(task)}.`;
+          }
         }
         const key = mutationKey(context);
         const assigned = task.assignmentEvents?.[key] ?? [];
@@ -900,12 +949,14 @@ export async function handleMessage(
               notifications.context,
             );
             interactive ||= delivery.interactive;
+            deliveryStopped ||= !!delivery.issues?.some(isSlackConnectionFailure);
             if (delivery.failed.length) {
               replies.push(
                 deliveryFailureText(delivery),
               );
             }
-          } catch {
+          } catch (error) {
+            deliveryStopped ||= isSlackConnectionFailure(error);
             replies.push(
               "The task was saved, but assignment notifications could not be confirmed.",
             );
@@ -929,6 +980,7 @@ export async function handleMessage(
         shownTaskIds = [error.task.id];
         privateReply = !isDm && !isPublicTask(error.task);
       }
+      deliveryStopped ||= isSlackConnectionFailure(error);
       if (
         !(error instanceof TaskAccessError) && !(error instanceof TaskCommandError) &&
         !(error instanceof TaskLockTimeoutError)
@@ -945,7 +997,11 @@ export async function handleMessage(
         );
       }
       replies = [
-        error instanceof TaskNameConflictError
+        changedTask?.deleted
+          ? `🗑️ ${taskTitle(changedTask)} is deleted by <@${
+            changedTask.deletedBy ?? event.user_id
+          }>. Its earlier messages still need cleanup; retry delete in this thread.`
+          : error instanceof TaskNameConflictError
           ? `${error.message}\n\n${formatTask(error.task)}`
           : error instanceof TaskAccessError || error instanceof TaskCommandError ||
               error instanceof TaskLockTimeoutError
@@ -959,7 +1015,10 @@ export async function handleMessage(
     }
   }
 
-  if (changedTask?.participation && notifications?.client.chat.update && repository) {
+  if (
+    !deliveryStopped && !(changedTask?.deleted && maintenance) &&
+    changedTask?.participation && notifications?.client.chat.update && repository
+  ) {
     try {
       const delivery = await notifyParticipation(
         changedTask,
@@ -975,12 +1034,16 @@ export async function handleMessage(
           "Your change was saved, but some collaboration or approval messages could not be delivered. Update the task to retry.",
         );
       }
-    } catch {
+    } catch (error) {
+      deliveryStopped ||= isSlackConnectionFailure(error);
       replies.push("Your change was saved, but request delivery could not be confirmed.");
     }
   }
 
-  if (displays && changedTask && command.kind !== "create") {
+  if (
+    !deliveryStopped && !(changedTask?.deleted && maintenance) && displays &&
+    changedTask && command.kind !== "create"
+  ) {
     try {
       let failed = 0;
       for (const task of changedTask ? [changedTask] : listedTasks) {
@@ -1004,6 +1067,7 @@ export async function handleMessage(
                 command.decision.kind === "reject",
               directMessage: !!task.deleted || command.kind === "update",
               before: identifiedTask,
+              respondedUserId: command.kind === "response" ? event.user_id : undefined,
               acceptedUserId:
                 command.kind === "response" && command.decision.kind === "accept"
                   ? event.user_id
@@ -1132,6 +1196,10 @@ export async function handleMessage(
   }
   const namedTask = changedTask ?? identifiedTask;
   if (
+    changedTask && command.kind !== "create" && command.kind !== "list" &&
+    replies.length > 1
+  ) replies = [replies.join("\n\n")];
+  if (
     namedTask && includeTaskIdentity && command.kind !== "create" &&
     command.kind !== "list"
   ) {
@@ -1257,7 +1325,7 @@ export async function handleMessage(
     }
     replyTs = response.ts;
     if (
-      displays && ids?.length === 1 && replyTs
+      !deliveryStopped && displays && ids?.length === 1 && replyTs
     ) {
       try {
         const part = parts.get(ids[0]) ?? 0;
@@ -1277,7 +1345,7 @@ export async function handleMessage(
         );
       }
     }
-    if (dmContexts && shownTaskIds !== undefined) {
+    if (!deliveryStopped && dmContexts && shownTaskIds !== undefined) {
       try {
         const bindings = new Map<
           string,
@@ -1344,7 +1412,10 @@ export async function handleMessage(
         });
       }
     }
-    if (requestConfirmationId && changedTask && replyTs && !privateReply && repository) {
+    if (
+      !deliveryStopped && requestConfirmationId && changedTask && replyTs &&
+      !privateReply && repository
+    ) {
       const current = await rememberRequestConfirmation(
         changedTask,
         requestConfirmationId,
@@ -1370,7 +1441,10 @@ export async function handleMessage(
         });
       }
     }
-    if (fieldConfirmationId && changedTask && replyTs && !privateReply && repository) {
+    if (
+      !deliveryStopped && fieldConfirmationId && changedTask && replyTs &&
+      !privateReply && repository
+    ) {
       const current = await rememberFieldConfirmation(changedTask, fieldConfirmationId, {
         channelId: replyChannel,
         messageTs: replyTs,

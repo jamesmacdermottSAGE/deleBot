@@ -185,7 +185,7 @@ Deno.test("BS4 collaboration and approval rejections leave personal DM confirmat
   assert((await f.participation("UALICE", COLLAB_REJECT)).ok);
   assert(
     f.updates.some((post) =>
-      post.channel === "DUALICE" && post.text.includes("rejected by you")
+      post.channel === "DUALICE" && post.text.includes("rejected by <@UALICE>")
     ),
   );
   await f.command("UALICE", `${f.task().number} delete`);

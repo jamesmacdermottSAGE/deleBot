@@ -114,7 +114,7 @@ Deno.test("display refresh removes revoked private copies and marks deleted task
   f.updates.length = 0;
   await f.displays.refresh({ ...f.task, deleted: true });
   assert(
-    f.updates.length === 3 &&
+    f.updates.length === 2 &&
       f.updates.every((entry) =>
         entry.text.includes(`${f.task.name}`) &&
         entry.text.includes("Deleted.")

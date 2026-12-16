@@ -1,8 +1,16 @@
+import { checkSlackConnection, stopAfterSlackFailure } from "./retry.ts";
 import { delegationEndpoint, dispatchDelegation } from "./delegation_dispatch.ts";
+import { describeTaskChanges } from "./task_changes.ts";
 import { queueMessageAction } from "./action_feedback.ts";
 import { messageSections, replyBlocks, taskTitle } from "./messages.ts";
 import { validateHumanRecipients } from "./recipients.ts";
-import { canAccessTask, canManageTask } from "../tasks/access.ts";
+import {
+  canAccessTask,
+  canManageTask,
+  isTaskOwner,
+  taskOwners,
+  taskRequestFields,
+} from "../tasks/access.ts";
 import type { Task, TaskAccess } from "../tasks/models.ts";
 import { TaskLockTimeoutError, withKeyLock } from "../tasks/mutation.ts";
 import {
@@ -93,7 +101,8 @@ function reference(value: string): ActionReference | undefined {
       typeof ref.eventKey === "string" && ref.eventKey.length <= 400 &&
       /^[UW][A-Z0-9]+$/.test(ref.recipientId) && /^[a-f0-9-]{36}$/.test(ref.bindingId)
     ) return ref;
-  } catch {
+  } catch (error) {
+    stopAfterSlackFailure(error);
     return undefined;
   }
 }
@@ -200,7 +209,13 @@ export function requestStatusText(task: Task, request: TaskActionRequest): strin
     : request.status === "rejected" || request.status === "cancelled"
     ? "❌"
     : "⏳";
-  return `${taskTitle(task)}\n\n${emoji} ${kind} ${status}.${
+  return `${taskTitle(task)}\n\n${emoji} ${kind} ${status}${
+    request.status === "pending"
+      ? ` by <@${request.requestedBy}>`
+      : request.resolvedBy
+      ? ` by <@${request.resolvedBy}>`
+      : ""
+  }.${
     request.status === "approved" && request.kind === "delete"
       ? ` Task deleted by <@${request.resolvedBy}>.`
       : ""
@@ -259,12 +274,18 @@ export function fieldRequestStatusText(
   const withdrawn = request.status === "cancelled" &&
     request.resolvedBy === request.requestedBy && !task.deleted;
   const status = request.status === "pending"
-    ? `⏳ Changes requested: *${fields}*`
+    ? `⏳ Changes requested by <@${request.requestedBy}>: *${fields}*`
     : request.status === "approved"
-    ? `✅ Changes approved: *${fields}*`
+    ? `✅ Changes approved${
+      request.resolvedBy ? ` by <@${request.resolvedBy}>` : ""
+    }: *${fields}*`
     : request.status === "rejected"
-    ? `❌ Changes rejected: *${fields}*`
-    : `↩️ Change request ${withdrawn ? "withdrawn" : "cancelled"}: *${fields}*`;
+    ? `❌ Changes rejected${
+      request.resolvedBy ? ` by <@${request.resolvedBy}>` : ""
+    }: *${fields}*`
+    : `↩️ Change request ${withdrawn ? "withdrawn" : "cancelled"}${
+      request.resolvedBy ? ` by <@${request.resolvedBy}>` : ""
+    }: *${fields}*`;
   return `${taskTitle(task)}\n\n${status}.${
     request.rejectionNote ? `\n\n*Reason:* ${escape(request.rejectionNote)}` : ""
   }`;
@@ -369,7 +390,7 @@ export async function notifyParticipation(
       } else if (
         request.fields.every((field) =>
           !current.blockedFields?.includes(field) &&
-          !current.requestFields?.includes(field)
+          !taskRequestFields(current).includes(field)
         )
       ) {
         request.status = request.patch ? "cancelled" : "approved";
@@ -377,7 +398,32 @@ export async function notifyParticipation(
       }
     }
     if (closedRequests) await repository.save(current);
+    const updateMessage = async (
+      args: Parameters<ParticipationClient["chat"]["update"]>[0],
+    ) => {
+      const result = await client.chat.update(args);
+      checkSlackConnection(result, "update request message");
+      return result;
+    };
     const failed = new Set<string>();
+    let confirmationsChanged = false;
+    const originalLoadAccess = context.loadAccess;
+    const accessCache = new Map<string, ReturnType<typeof accessFor>>();
+    context = {
+      ...context,
+      loadAccess: (subject, user, workspace) => {
+        const key = `${user}:${workspace ?? ""}`;
+        if (!accessCache.has(key)) {
+          accessCache.set(
+            key,
+            originalLoadAccess
+              ? originalLoadAccess(subject, user, workspace)
+              : Promise.resolve({ userId: user, teamIds: [] }),
+          );
+        }
+        return accessCache.get(key)!;
+      },
+    };
     for (const request of Object.values(current.participation.fieldRequests ?? {})) {
       for (const message of request.confirmations ?? []) {
         try {
@@ -385,7 +431,8 @@ export async function notifyParticipation(
           const text = canAccessTask({ ...current, deleted: false }, access)
             ? fieldRequestStatusText(current, request)
             : "This task is no longer available.";
-          const updated = await client.chat.update({
+          if (message.renderedText === text) continue;
+          const updated = await updateMessage({
             channel: message.channelId,
             ts: message.messageTs,
             text,
@@ -401,7 +448,12 @@ export async function notifyParticipation(
             !updated.ok &&
             !["message_not_found", "message_not_modified"].includes(updated.error ?? "")
           ) failed.add(message.userId);
-        } catch {
+          else {
+            message.renderedText = text;
+            confirmationsChanged = true;
+          }
+        } catch (error) {
+          stopAfterSlackFailure(error);
           failed.add(message.userId);
         }
       }
@@ -414,7 +466,8 @@ export async function notifyParticipation(
           const text = visible
             ? requestStatusText(current, request)
             : "This task is no longer available.";
-          const updated = await client.chat.update({
+          if (message.renderedText === text) continue;
+          const updated = await updateMessage({
             channel: message.channelId,
             ts: message.messageTs,
             text,
@@ -430,7 +483,12 @@ export async function notifyParticipation(
             !updated.ok &&
             !["message_not_found", "message_not_modified"].includes(updated.error ?? "")
           ) failed.add(message.userId);
-        } catch {
+          else {
+            message.renderedText = text;
+            confirmationsChanged = true;
+          }
+        } catch (error) {
+          stopAfterSlackFailure(error);
           failed.add(message.userId);
         }
       }
@@ -448,7 +506,8 @@ export async function notifyParticipation(
           const text = canAccessTask(current, access)
             ? collaborationStatusText(current, delivery)
             : "This task is no longer available.";
-          const updated = await client.chat.update({
+          if (message.renderedText === text) continue;
+          const updated = await updateMessage({
             channel: message.channelId,
             ts: message.messageTs,
             text,
@@ -464,14 +523,24 @@ export async function notifyParticipation(
             !updated.ok &&
             !["message_not_found", "message_not_modified"].includes(updated.error ?? "")
           ) failed.add(message.userId);
-        } catch {
+          else {
+            message.renderedText = text;
+            confirmationsChanged = true;
+          }
+        } catch (error) {
+          stopAfterSlackFailure(error);
           failed.add(message.userId);
         }
       }
       const users = new Set<string>();
       const request = current.participation.requests[delivery.reference];
       const principals = delivery.kind === "approval" || delivery.kind === "field"
-        ? taskActionApprovers(current)
+        ? delivery.kind === "field" &&
+            current.participation.fieldRequests?.[delivery.reference]?.fields.includes(
+              "owners",
+            )
+          ? taskOwners(current)
+          : taskActionApprovers(current)
         : delivery.recipients;
       const active = !current.deleted &&
         (delivery.kind === "approval"
@@ -503,7 +572,8 @@ export async function notifyParticipation(
               continue;
             }
             for (const user of group.users) users.add(user);
-          } catch {
+          } catch (error) {
+            stopAfterSlackFailure(error);
             failed.add(principal);
           }
         }
@@ -517,12 +587,16 @@ export async function notifyParticipation(
             !canAccessTask({ ...current, deleted: false }, access) ||
             ((delivery.kind === "approval" || delivery.kind === "field") &&
               nextStatus === "pending" &&
-              !canManageTask(current, access))
+              (!canManageTask(current, access) ||
+                (delivery.kind === "field" &&
+                  current.participation.fieldRequests?.[delivery.reference]?.fields
+                    .includes("owners") &&
+                  !isTaskOwner(current, userId))))
           ) nextStatus = "cancelled";
           if (nextStatus === "pending") {
             const text = textFor(current, delivery, userId);
-            if (binding.renderedText !== text) {
-              const updated = await client.chat.update({
+            if (binding.renderedText !== text || binding.status !== "pending") {
+              const updated = await updateMessage({
                 channel: binding.channelId,
                 ts: binding.messageTs,
                 text,
@@ -538,6 +612,7 @@ export async function notifyParticipation(
                 continue;
               }
               binding.renderedText = text;
+              binding.status = "pending";
               await repository.save(current);
             }
             continue;
@@ -587,7 +662,7 @@ export async function notifyParticipation(
                 : "")
             : `${taskTitle(current)}\n\n${
               nextStatus === "accepted" ? "✅" : "❌"
-            } Collaboration ${nextStatus}${nextStatus === "rejected" ? " by you" : ""}.${
+            } Collaboration ${nextStatus} by <@${userId}>.${
               current.participation.collaborators[userId]?.rejectionNote
                 ? `\n\n*Reason:* ${
                   escape(current.participation.collaborators[userId].rejectionNote!)
@@ -595,7 +670,7 @@ export async function notifyParticipation(
                 : ""
             }`;
           if (previousStatus === nextStatus && binding.renderedText === text) continue;
-          const updated = await client.chat.update({
+          const updated = await updateMessage({
             channel: binding.channelId,
             ts: binding.messageTs,
             text,
@@ -619,7 +694,8 @@ export async function notifyParticipation(
                 current.id,
               ).then(() => true).catch(() => false);
             }
-          } catch {
+          } catch (error) {
+            stopAfterSlackFailure(error);
             console.warn(
               JSON.stringify({
                 event: "participation_context_save_failed",
@@ -628,7 +704,8 @@ export async function notifyParticipation(
             );
           }
           await repository.save(current);
-        } catch {
+        } catch (error) {
+          stopAfterSlackFailure(error);
           failed.add(userId);
         }
       }
@@ -641,7 +718,6 @@ export async function notifyParticipation(
             ((delivery.kind === "approval" || delivery.kind === "field") &&
               !canManageTask(current, access))
           ) {
-            failed.add(userId);
             continue;
           }
           let binding = delivery.deliveries[userId];
@@ -667,6 +743,7 @@ export async function notifyParticipation(
           await repository.save(current);
           const dm = await client.conversations.open({ users: userId });
           if (!dm.ok || !dm.channel?.id || !/^D[A-Z0-9]+$/.test(dm.channel.id)) {
+            checkSlackConnection(dm, "open direct message");
             failed.add(userId);
             continue;
           }
@@ -693,6 +770,7 @@ export async function notifyParticipation(
             } as Parameters<ParticipationClient["chat"]["postMessage"]>[0],
           );
           if (!sent.ok || !sent.ts) {
+            checkSlackConnection(sent, "send notification");
             failed.add(userId);
             continue;
           }
@@ -714,11 +792,13 @@ export async function notifyParticipation(
             (delivery.kind !== "field" ||
               !!current.participation.fieldRequests?.[delivery.reference]?.patch)
           ) interactive = true;
-        } catch {
+        } catch (error) {
+          stopAfterSlackFailure(error);
           failed.add(userId);
         }
       }
     }
+    if (confirmationsChanged) await repository.save(current);
     return { failed: [...failed], interactive };
   });
 }
@@ -900,9 +980,24 @@ async function handleParticipationActionUnlocked(
               directMessage: true,
               actorId: action.userId,
             }
+            : delivery.kind === "field" &&
+                current.participation?.fieldRequests?.[delivery.reference]?.status ===
+                  "approved"
+            ? {
+              eventKey: `${context.channelId}:${context.messageTs}`,
+              before: task,
+              directMessage: true,
+              actorId: action.userId,
+              sourceChannel: action.channelId,
+              sourceThread: action.messageTs,
+              text: `📝 ${taskTitle(current)} ${
+                describeTaskChanges(task, current)
+              }. Amended by <@${action.userId}>.`,
+            }
             : undefined,
         );
-      } catch {
+      } catch (error) {
+        stopAfterSlackFailure(error);
         console.warn(
           JSON.stringify({
             event: "participation_display_refresh_failed",
@@ -1061,7 +1156,8 @@ export async function participationBlockActionHandler(
           ),
       );
     }
-  } catch {
+  } catch (error) {
+    stopAfterSlackFailure(error);
     await client.chat.postEphemeral({
       channel: submitted.channelId,
       user: submitted.userId,
@@ -1102,7 +1198,8 @@ export async function participationViewSubmissionHandler(
       );
     } else await send();
     return { response_action: "clear" as const };
-  } catch {
+  } catch (error) {
+    stopAfterSlackFailure(error);
     return {
       response_action: "errors" as const,
       errors: { rejection_note: "Slack could not receive your rejection. Please retry." },

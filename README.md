@@ -29,15 +29,18 @@ Select real Slack mentions. Use `teams` to find team handles, `?` for brief help
 
 - The creator starts as a task owner; additional Access starts empty. Owners always
   have management rights, subject to the separate viewing policy. `owner @person`
-  adds owners; `edit owner @person` transfers ownership. Only owners can change this
-  field, and at least one owner must remain. Owners are omitted from additional Access.
+  adds owners; `edit owner @person` transfers ownership. Owners can change this
+  field directly; everyone else requests a change for a current owner to approve.
+  Owners is always request-only unless blocked, and at least one owner must remain. Owners are omitted from additional Access.
   `access @person @team` adds Access holders;
   `edit access @person` replaces them; `access all` allows everyone with visibility.
 - Task owners, accepted assignees, accepted collaborators and Access holders can edit
   details. `block FIELD` restricts that field to Access holders, who can also unblock it.
   `requests FIELD` makes a field request-only: edits from people without Access need
   approval. `remove requests FIELD` removes that restriction; `remove requests` removes
-  all request-only restrictions. Restriction changes are confirmed to their editor only.
+  all optional request-only restrictions; Owners stays request-only.
+  `view blocked` and `view requests` show the current restrictions in a task thread.
+  Restriction changes are confirmed to their editor only.
   `block all`, `requests all`, `unblock all` and `remove requests all` apply to every field.
   Blocked fields stay visible.
 - `due tomorrow`, `due 3 days` and weekday names resolve to London calendar dates;
@@ -60,8 +63,9 @@ Select real Slack mentions. Use `teams` to find team handles, `?` for brief help
 - Cards update in place. Ordinary amendment DMs go to current task owners and accepted
   assignees who can still see the task. Replaced assignees receive one unassignment
   message and no later amendment DMs. Existing assignees are told about added invitations
-  and get a fellow-assignee message when the new person accepts. Access-grant notices
-  and request decisions remain separate. Amendment notices use 📝 and name the editor.
+  and those notices update in place when the new person accepts or rejects. Access-grant notices
+  and request decisions remain separate. Amendment notices use 📝, name the editor and show the new field values.
+  New owners receive a personal ownership notice; empty additional Access prints blank.
   Priority 1 displays ❗❗; priority 2 displays ❗.
   Pending assignees receive invitations and refreshed cards; amendment DMs begin after
   acceptance. Task sections are sent fully expanded. Top-level DM messages have borders;

@@ -15,6 +15,7 @@
   - [Bug Set 7](#bug-set-7)
   - [Bug Set 8](#bug-set-8)
   - [Bug Set 9](#bug-set-9)
+  - [Bug Set 10](#bug-set-10)
 
 ## Key
 
@@ -678,3 +679,27 @@
   ```
 
 - `x -> y+ ^(owner = y)` returns Only a task owner can add or replace owners. which is good. But lets change it so owner is always request based unless blocked by x. Owner field cannot have its requests removed, user will get a message if they try doing this. `x(t)`, `x*(owners)` , `x*!(owners) = t(owners**)`  ie x unblocks owners, it should go back to being request only not open
+
+## Bug Set 10
+
+- The thread message for assignee acceptance should update after acceptance. For example, `newtest` must change from `Invited @JamesM2 to accept the assignment` after `x(t), x -> y+`.
+
+  sd0ce7evgx09_user  [1:51 PM]
+
+- Allow field blocking and request-only restrictions to be set in the task creation line, for example `task Name assign x block f`.
+
+  [1:52 PM]
+
+- Add the keyword `request`, with the same behavior as `requests`.
+
+  [1:53 PM]
+
+- Fix the rejection reason label so it does not show `Reason (optional) (optional)` and clash with Slack's optional-field name.
+
+  sd0ce7evgx09_user  [2:00 PM]
+
+- Keep the original request-only field message for `y` up to date in threads. For example, with `x -> y+ | x^^(f1) | y(view ^^) = f1 | x^^(f2)`, changes to `f1` or `f2` should refresh the message that lists the request-only fields. If `clear` or `space` has been run, stop updating that task information for the thread, while keeping updates efficient and avoiding unnecessary refreshes.
+
+  [2:04 PM]
+
+- Add `remove block f`, which removes a field block in the same way that `remove requests f` removes a request-only restriction.

@@ -285,3 +285,27 @@ Final verification: **538 tests passed**, including 43 follow-up deletion
 regressions. Type checking, lint, source/test formatting and Git whitespace checks
 also pass. Restart `slack run`, then rerun the interrupted `delete all`; its saved
 job migrates automatically. Live workspace throughput remains to be verified.
+
+## Bug set 9 fixes
+
+16 December 2026. Changes remain uncommitted. The implementation keeps the existing command, notification and cleanup paths.
+
+| Report | Fix |
+| --- | --- |
+| Warning icons, console failures and trouble with simultaneous work | Ordinary refreshes previously rescanned legacy conversation records and rewrote old confirmations repeatedly. Legacy recovery is now recorded once, unchanged cards and confirmations skip repeat writes, and refresh scans evaluate 1,000 records per page instead of 100. Quota and revoked-connection failures stop the remaining delivery work rather than cascading through other recipients. |
+| Generic assignment updates | Assignment confirmations identify who was invited, assigned, accepted, rejected or unassigned. The assigner receives a named acceptance. |
+| Invitation notices become misleading | Existing assignees' notices retain their invitation references and update in place when the invitee accepts or rejects. Self-assignment is immediately described as assigned. |
+| Empty Access shows None | Empty additional Access now prints blank. |
+| Amendments omit the new data | Field amendments show their resulting values, including links, description, phase and permissions. Owner additions use a personal ownership message and suppress the incidental Access change caused by removing redundant permissions. |
+| Rejection lacks an actor | Approval, field-change and collaboration decisions name the person who responded, retaining rejection reasons. |
+| Cannot inspect restrictions | Added `view blocked` and `view requests`, including numbered forms outside a task thread. These do not modify the task. |
+| Ownership should always require a request from non-owners | New tasks default Owners to request-only; older tasks receive the same effective policy. Only current owners can approve or reject ownership requests. Blocking Owners prevents requests, and unblocking restores request-only. Explicit removal is refused; removing all optional restrictions preserves Owners and explains why. |
+| Deletion produces several contradictory messages | If cleanup cannot start after deletion was saved, one reply confirms that deletion and explains how to retry cleanup. Ordinary assignment/request refreshes are skipped for that failed cleanup launch. |
+
+### Verification and limits
+
+The full suite passes **537 tests**, including **14 new bug set 9 regressions**. Tests cover the message transitions, default ownership restrictions, decision actors, read-only restriction views, cleanup-launch failure and quota handling. A fixture with 5,000 unrelated conversation records requires at most six legacy queries on its first edit and none on subsequent edits; this is a deterministic call-count check, not live Slack timing.
+
+The supplied `event_dispatch_failed` trace alone does not establish its cause. Slack documents a 15-second local custom-function timeout, so repeated history work is a credible contributor that these changes reduce. A stopped local server, an unavailable Slack connection, or a genuine quota restriction can still prevent delivery. Live Slack verification remains outstanding. [Slack function timeouts](https://docs.slack.dev/tools/deno-slack-sdk/guides/creating-custom-functions/), [datastore pagination](https://docs.slack.dev/tools/deno-slack-sdk/guides/retrieving-items-from-a-datastore/).
+
+After restarting `slack run`, verify one invitation acceptance and rejection, one self-assignment, one ownership request, `view requests`, and an amendment showing its new value. Existing deletion cleanup can still be retried from the original task thread.

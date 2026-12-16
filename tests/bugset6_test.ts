@@ -153,7 +153,7 @@ Deno.test("BS6 block stays visible, requests requires approval, and restrictions
   await f.command("UALICE", `${n} p 1`);
   assert(f.task().priority === 2);
   await f.command("UCREATOR", `${n} requests link p`);
-  assert(f.task().requestFields?.join() === "links,priority");
+  assert(f.task().requestFields?.join() === "owners,links,priority");
   assert(!f.task().blockedFields?.includes("priority"));
   await f.command("UALICE", `${n} edit link https://new.example p 1`);
   assert(f.task().priority === 2 && f.task().links.join() === "https://example.com");
@@ -168,7 +168,7 @@ Deno.test("BS6 block stays visible, requests requires approval, and restrictions
   assert((await f.participation("UCREATOR", REQUEST_APPROVE)).ok);
   assert(f.task().priority === 1 && f.task().links.join() === "https://new.example");
   await f.command("UCREATOR", `${n} remove requests link p`);
-  assert(f.task().requestFields?.length === 0);
+  assert(f.task().requestFields?.join() === "owners");
   await f.command("UALICE", `${n} p 3`);
   assert(f.task().priority === 3);
   await f.command("UCREATOR", `${n} block due`);

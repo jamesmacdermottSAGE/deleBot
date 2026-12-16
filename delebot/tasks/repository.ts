@@ -10,7 +10,7 @@ import { type Task, TASK_FIELDS, type TaskAccess } from "./models.ts";
 import { validateAssignmentTree } from "./assignment_tree.ts";
 import { parseParticipation } from "./participation.ts";
 import { deletedTask } from "./lifecycle.ts";
-import { retrySlack } from "../slack/retry.ts";
+import { isSlackConnectionFailure, retrySlack } from "../slack/retry.ts";
 
 function workflowState(
   value: unknown,
@@ -463,8 +463,11 @@ export class SlackTaskRepository implements TaskRepository {
       this.client.apps.datastore.get({
         datastore: TasksDatastore.name,
         id: `${channelId}:${messageTs}`,
-      })).catch(() => {
-        throw new TaskStorageError("read", "network_error");
+      })).catch((error) => {
+        throw new TaskStorageError(
+          "read",
+          isSlackConnectionFailure(error) ? String(error.code) : "network_error",
+        );
       });
     if (!result.ok) {
       throw new TaskStorageError("read", result.error ?? "unknown_error");
@@ -578,8 +581,11 @@ export class SlackTaskRepository implements TaskRepository {
       this.client.apps.datastore.put({
         datastore: TasksDatastore.name,
         item,
-      })).catch(() => {
-        throw new TaskStorageError("save", "network_error");
+      })).catch((error) => {
+        throw new TaskStorageError(
+          "save",
+          isSlackConnectionFailure(error) ? String(error.code) : "network_error",
+        );
       });
     if (!result.ok) {
       throw new TaskStorageError("save", result.error ?? "unknown_error");

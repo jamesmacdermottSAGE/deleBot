@@ -275,6 +275,7 @@ async function renderDecision(
       acceptedUserId: decision.kind === "accept"
         ? bound.invitation.recipientId
         : undefined,
+      respondedUserId: bound.invitation.recipientId,
       sourceChannel: bound.invitation.channelId!,
       sourceThread: bound.invitation.messageTs!,
       text: `*${

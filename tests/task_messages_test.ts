@@ -179,7 +179,7 @@ Deno.test("task details distinguish explicit permission policies from legacy acc
   assert(legacy.includes("*Access:* Existing task access"));
   assert(
     formatTask(task({ viewPerms: [], editPerms: [] })).includes(
-      "*Access:* None",
+      "*Access:* \n",
     ),
   );
   const escaped = formatTask(task({ editPerms: ["SFRONTEND"] }), {
