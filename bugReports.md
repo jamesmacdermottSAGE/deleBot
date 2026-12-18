@@ -309,3 +309,27 @@ The full suite passes **537 tests**, including **14 new bug set 9 regressions**.
 The supplied `event_dispatch_failed` trace alone does not establish its cause. Slack documents a 15-second local custom-function timeout, so repeated history work is a credible contributor that these changes reduce. A stopped local server, an unavailable Slack connection, or a genuine quota restriction can still prevent delivery. Live Slack verification remains outstanding. [Slack function timeouts](https://docs.slack.dev/tools/deno-slack-sdk/guides/creating-custom-functions/), [datastore pagination](https://docs.slack.dev/tools/deno-slack-sdk/guides/retrieving-items-from-a-datastore/).
 
 After restarting `slack run`, verify one invitation acceptance and rejection, one self-assignment, one ownership request, `view requests`, and an amendment showing its new value. Existing deletion cleanup can still be retried from the original task thread.
+
+## Bug set 10 fixes
+
+Changes are in the working folder and remain uncommitted. These fixes extend the
+existing command parser and message tracking.
+
+| Report | Fix |
+| --- | --- |
+| Original assignment reply still says invited after acceptance | Assignment replies retain their invitation references and update in place after acceptance, rejection or delegation. Other field changes in a combined reply are retained. |
+| Restrictions cannot be set during creation | Creation accepts commands such as `task Name assign @person block due request link`. Restrictions survive storage and apply immediately. Owners remains request-only unless blocked. |
+| Missing singular request keyword | `request` aliases `requests`, including `remove request` and `view request`. |
+| Repeated optional label in rejection form | The label is now `Reason`; Slack supplies the optional indicator. |
+| Original restriction view becomes stale | `view requests` and `view blocked` replies update in place. Unchanged text skips message writes. `clear` and `space` pause older assignment summaries and restriction views in that user's DM; new views update again. Visibility revocation and deletion still apply. |
+| Missing remove block alias | `remove block FIELD` and `remove block all` work like `unblock FIELD` and `unblock all`, including numbered commands. |
+
+Verification: **549 tests passed**, including **12 bug set 10 regressions**. These
+cover command aliases, creation-time enforcement after storage, assignment
+acceptance/rejection, live restriction views, unchanged-message caching, per-user
+separators, visibility revocation, the rejection form, and changes made while Slack
+is posting a reply. Type checking, lint, formatting and whitespace checks pass.
+
+Live Slack verification remains outstanding. Restart `slack run`, then check a new
+assignment's acceptance, creation with `block due request link`, and an existing
+`view requests` reply before and after `space`.

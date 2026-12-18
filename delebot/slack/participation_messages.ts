@@ -1128,7 +1128,7 @@ export async function participationBlockActionHandler(
             type: "input",
             block_id: "rejection_note",
             optional: true,
-            label: { type: "plain_text", text: "Reason (optional)" },
+            label: { type: "plain_text", text: "Reason" },
             element: {
               type: "plain_text_input",
               action_id: "note",

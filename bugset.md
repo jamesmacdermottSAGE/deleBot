@@ -16,6 +16,7 @@
   - [Bug Set 8](#bug-set-8)
   - [Bug Set 9](#bug-set-9)
   - [Bug Set 10](#bug-set-10)
+  - [Bug Set 11](#bug-set-11)
 
 ## Key
 
@@ -703,3 +704,7 @@
   [2:04 PM]
 
 - Add `remove block f`, which removes a field block in the same way that `remove requests f` removes a request-only restriction.
+
+## Bug Set 11
+
+- Add keyword rename d for renaming a task, this can also be done using edit name

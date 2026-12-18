@@ -19,6 +19,7 @@ import {
 import type { Task, TaskAccess } from "../tasks/models.ts";
 import {
   formatTask,
+  formatTaskRestrictions,
   replyBlocks,
   separatedSections,
   splitTaskReply,
@@ -67,6 +68,7 @@ export const TaskDisplaysDatastore = DefineDatastore({
     kind: { type: Schema.types.string },
     assignment_keys: { type: Schema.types.array, items: { type: Schema.types.string } },
     notice_actor: { type: Schema.types.string },
+    assignment_detail: { type: Schema.types.string },
     rendered_text: { type: Schema.types.string },
     rendered_hash: { type: Schema.types.string },
   },
@@ -85,6 +87,13 @@ export interface TaskUpdateNotice {
   preserveCreationThread?: boolean;
   accessGrantedTo?: string[];
 }
+type TrackedMessageKind =
+  | "card"
+  | "notice"
+  | "invitation"
+  | "assignment-confirmation"
+  | "blocked-fields"
+  | "request-fields";
 export interface TaskDisplays {
   track(
     taskId: string,
@@ -93,8 +102,10 @@ export interface TaskDisplays {
     user: string,
     part?: number,
     threadTs?: string,
-    kind?: "card" | "notice" | "invitation",
+    kind?: TrackedMessageKind,
+    summary?: { assignmentKeys?: string[]; detail?: string; text: string },
   ): Promise<void>;
+  stopThreadUpdates?(channel: string, user: string, ts: string): Promise<void>;
   refresh(task: Task, notice?: TaskUpdateNotice): Promise<number>;
 }
 interface Client {
@@ -178,7 +189,8 @@ export class SlackTaskDisplays implements TaskDisplays {
     user: string,
     part = 0,
     threadTs = ts,
-    kind: "card" | "notice" | "invitation" = "card",
+    kind: TrackedMessageKind = "card",
+    summary?: { assignmentKeys?: string[]; detail?: string; text: string },
   ) {
     const result = await retrySlack(
       "task_displays.put",
@@ -194,10 +206,46 @@ export class SlackTaskDisplays implements TaskDisplays {
             part,
             thread_ts: threadTs,
             kind,
+            ...(summary
+              ? {
+                rendered_text: summary.text,
+                ...(summary.assignmentKeys
+                  ? { assignment_keys: summary.assignmentKeys }
+                  : {}),
+                ...(summary.detail ? { assignment_detail: summary.detail } : {}),
+              }
+              : {}),
           },
         }),
     );
     if (!result.ok) throw new Error("Cannot track task message.");
+  }
+  async stopThreadUpdates(channel: string, user: string, ts: string): Promise<void> {
+    const id = `separator:${channel}:${user}`;
+    await withKeyLock(id, async () => {
+      const previous = await retrySlack(
+        "task_displays.get",
+        () =>
+          this.client.apps.datastore.get({ datastore: TaskDisplaysDatastore.name, id }),
+      );
+      if (!previous.ok) throw new Error("Cannot load the last separator.");
+      if (Number(previous.item?.message_ts ?? 0) >= Number(ts)) return;
+      const saved = await retrySlack(
+        "task_displays.put",
+        () =>
+          this.client.apps.datastore.put({
+            datastore: TaskDisplaysDatastore.name,
+            item: {
+              id,
+              channel_id: channel,
+              user_id: user,
+              message_ts: ts,
+              kind: "separator",
+            },
+          }),
+      );
+      if (!saved.ok) throw new Error("Cannot remember the separator.");
+    });
   }
   async refresh(task: Task, notice?: TaskUpdateNotice): Promise<number> {
     return await withKeyLock(task.id, async () => {
@@ -360,12 +408,13 @@ export class SlackTaskDisplays implements TaskDisplays {
     };
     let failed = 0;
     const reflected = new Set<string>();
+    const separators = new Map<string, number>();
+    const threadKinds = ["assignment-confirmation", "blocked-fields", "request-fields"];
     for (const row of rows) {
       if (
-        task.deleted || row.kind !== "assignment-update" ||
-        !Array.isArray(row.assignment_keys) || !row.assignment_keys.every((key) =>
-          typeof key === "string"
-        ) || typeof row.channel_id !== "string" || typeof row.message_ts !== "string" ||
+        task.deleted ||
+        !["assignment-update", ...threadKinds].includes(String(row.kind)) ||
+        typeof row.channel_id !== "string" || typeof row.message_ts !== "string" ||
         typeof row.user_id !== "string" || !row.channel_id.startsWith("D")
       ) continue;
       try {
@@ -378,23 +427,63 @@ export class SlackTaskDisplays implements TaskDisplays {
           if (!removed.ok && removed.error !== "message_not_found") failed++;
           continue;
         }
-        if (!isTaskOwner(task, access.userId) && !isActiveAssignee(task, access, true)) {
+        if (threadKinds.includes(String(row.kind))) {
+          const id = `separator:${row.channel_id}:${row.user_id}`;
+          if (!separators.has(id)) {
+            const result = await retrySlack(
+              "task_displays.get",
+              () =>
+                this.client.apps.datastore.get({
+                  datastore: TaskDisplaysDatastore.name,
+                  id,
+                }),
+            );
+            if (!result.ok) throw new Error("Cannot load the last separator.");
+            separators.set(id, Number(result.item?.message_ts ?? 0));
+          }
+          if (Number(row.message_ts) <= separators.get(id)!) continue;
+        }
+        if (
+          row.kind === "assignment-update" &&
+          !isTaskOwner(task, access.userId) && !isActiveAssignee(task, access, true)
+        ) {
           continue;
         }
-        const text = assignmentUpdateText(
-          task,
-          row.assignment_keys,
-          row.user_id,
-          isActiveAssignee(task, access, true),
-          typeof row.notice_actor === "string" ? row.notice_actor : undefined,
-        );
+        const keys = Array.isArray(row.assignment_keys)
+          ? row.assignment_keys.filter((key): key is string => typeof key === "string")
+          : [];
+        const policy = row.kind === "blocked-fields" || row.kind === "request-fields";
+        let text = policy
+          ? formatTaskRestrictions(
+            task,
+            row.kind === "blocked-fields" ? "blocked" : "requests",
+          )
+          : assignmentUpdateText(
+            task,
+            keys,
+            row.user_id,
+            row.kind === "assignment-update" && isActiveAssignee(task, access, true),
+            typeof row.notice_actor === "string" ? row.notice_actor : undefined,
+          );
         if (!text) continue;
+        if (
+          row.kind === "assignment-confirmation" &&
+          typeof row.assignment_detail === "string"
+        ) {
+          text += `\n\n${row.assignment_detail}`;
+        }
         if (row.rendered_text !== text) {
           const result = await this.client.chat.update({
             channel: row.channel_id,
             ts: row.message_ts,
             text,
-            blocks: replyBlocks(text, row.channel_id),
+            blocks: replyBlocks(
+              text,
+              row.channel_id,
+              typeof row.thread_ts === "string" && row.thread_ts !== row.message_ts
+                ? row.thread_ts
+                : undefined,
+            ),
             unfurl_links: false,
             unfurl_media: false,
           });
@@ -406,14 +495,15 @@ export class SlackTaskDisplays implements TaskDisplays {
             continue;
           }
           if (result.error === "message_not_found") continue;
-          await this.client.apps.datastore.put({
+          const saved = await this.client.apps.datastore.put({
             datastore: TaskDisplaysDatastore.name,
             item: { ...row, rendered_text: text },
           });
+          if (!saved.ok) failed++;
         }
         if (
-          notice?.respondedUserId &&
-          assignmentNoticeSubjects(task, row.assignment_keys).some((subject) =>
+          row.kind === "assignment-update" && notice?.respondedUserId &&
+          assignmentNoticeSubjects(task, keys).some((subject) =>
             subject.user === notice.respondedUserId
           )
         ) reflected.add(row.user_id);
@@ -429,7 +519,9 @@ export class SlackTaskDisplays implements TaskDisplays {
       if (suppressed.has(`${row.channel_id}:${row.message_ts}`)) continue;
       if (
         !task.deleted &&
-        ["update", "notice", "invitation", "assignment-update"].includes(String(row.kind))
+        ["update", "notice", "invitation", "assignment-update", ...threadKinds].includes(
+          String(row.kind),
+        )
       ) continue;
       if (invitations.has(`${row.channel_id}:${row.message_ts}`)) continue;
       if (

@@ -1,10 +1,7 @@
 import { TaskLockTimeoutError } from "../tasks/mutation.ts";
 import { isSlackConnectionFailure } from "./retry.ts";
-import {
-  changesOnlyRestrictions,
-  describeTaskChanges,
-  taskFieldName,
-} from "./task_changes.ts";
+import { assignmentNoticeKeys } from "./assignment_updates.ts";
+import { changesOnlyRestrictions, describeTaskChanges } from "./task_changes.ts";
 import { validateHumanRecipients } from "./recipients.ts";
 import { deliveryFailureText, storageFailureText } from "./errors.ts";
 import { delegationEndpoint } from "./delegation_dispatch.ts";
@@ -125,6 +122,7 @@ import {
 } from "./notifications.ts";
 import {
   formatTask,
+  formatTaskRestrictions,
   GREETING,
   replyBlocks,
   separatedSections,
@@ -512,16 +510,12 @@ export async function handleMessage(
         );
         shownTaskIds = [task.id];
         identifiedTask = task;
-        listedTasks = command.kind === "print" ? [task] : [];
+        listedTasks = [task];
         hasTaskCards = command.kind === "print";
-        replies = command.kind === "print" ? [formatTask(task, teamNames, false)] : [
-          `${taskTitle(task)}\n\n${
-            command.mode === "blocked" ? "Blocked fields" : "Request-only fields"
-          }: ${
-            (command.mode === "blocked"
-              ? task.blockedFields ?? []
-              : taskRequestFields(task)).map(taskFieldName).join(", ") || "None"
-          }.`,
+        replies = [
+          command.kind === "print"
+            ? formatTask(task, teamNames, false)
+            : formatTaskRestrictions(task, command.mode),
         ];
       } else if (command.kind === "delete") {
         const target = await resolveDmTarget(
@@ -612,6 +606,7 @@ export async function handleMessage(
             {
               name: command.name,
               ...command.patch,
+              blockedFields: command.patch.block,
               ...(command.patch.assignees?.length === 0
                 ? { assignees: [event.user_id] }
                 : {}),
@@ -1195,6 +1190,20 @@ export async function handleMessage(
     };
   }
   const namedTask = changedTask ?? identifiedTask;
+  const assignmentKeys = command.kind === "update" && changedTask && identifiedTask &&
+      !fieldConfirmationId &&
+      (command.patch.assignees !== undefined ||
+        command.patch.set?.assignees !== undefined)
+    ? assignmentNoticeKeys(changedTask, identifiedTask, mutationKey(context))
+    : [];
+  const assignmentDetail = assignmentKeys.length && changedTask && identifiedTask
+    // Render invitation additions live, retaining removals and any other edits.
+    ? describeTaskChanges({
+      ...identifiedTask,
+      assignees: [...new Set([...identifiedTask.assignees, ...changedTask.assignees])],
+    }, changedTask)
+    : "No fields changed";
+  const liveSummary = command.kind === "restrictions" || assignmentKeys.length > 0;
   if (
     changedTask && command.kind !== "create" && command.kind !== "list" &&
     replies.length > 1
@@ -1324,6 +1333,16 @@ export async function handleMessage(
       };
     }
     replyTs = response.ts;
+    if (command.kind === "space" && isDm && displays?.stopThreadUpdates && replyTs) {
+      try {
+        await displays.stopThreadUpdates(replyChannel, event.user_id, replyTs);
+      } catch {
+        return {
+          error:
+            "The separator was sent, but older thread summaries could not be paused. Retry space.",
+        };
+      }
+    }
     if (
       !deliveryStopped && displays && ids?.length === 1 && replyTs
     ) {
@@ -1336,7 +1355,22 @@ export async function handleMessage(
           event.user_id,
           part,
           replyThread,
-          hasTaskCards ? "card" : "notice",
+          hasTaskCards
+            ? "card"
+            : command.kind === "restrictions"
+            ? command.mode === "blocked" ? "blocked-fields" : "request-fields"
+            : assignmentKeys.length
+            ? "assignment-confirmation"
+            : "notice",
+          liveSummary
+            ? {
+              text: reply,
+              ...(assignmentKeys.length ? { assignmentKeys } : {}),
+              ...(assignmentDetail !== "No fields changed"
+                ? { detail: assignmentDetail }
+                : {}),
+            }
+            : undefined,
         );
         parts.set(ids[0], part + 1);
       } catch {
@@ -1466,7 +1500,7 @@ export async function handleMessage(
       }
     }
   }
-  if (hasTaskCards && displays && repository) {
+  if ((hasTaskCards || liveSummary) && displays && repository) {
     for (const displayed of changedTask ? [changedTask] : listedTasks) {
       try {
         const latest = await repository.findById(displayed.id);

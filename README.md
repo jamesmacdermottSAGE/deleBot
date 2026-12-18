@@ -25,7 +25,8 @@ delete
 ```
 
 Select real Slack mentions. Use `teams` to find team handles, `?` for brief help,
-`task ?` for all commands, and `ls ?` for list filters. `space` (or `clear`) sends a tall blank DM.
+`task ?` for all commands, and `ls ?` for list filters. `space` (or `clear`) sends a tall blank DM
+and stops live updates to earlier assignment summaries and restriction views in your DM.
 
 - The creator starts as a task owner; additional Access starts empty. Owners always
   have management rights, subject to the separate viewing policy. `owner @person`
@@ -36,10 +37,13 @@ Select real Slack mentions. Use `teams` to find team handles, `?` for brief help
   `edit access @person` replaces them; `access all` allows everyone with visibility.
 - Task owners, accepted assignees, accepted collaborators and Access holders can edit
   details. `block FIELD` restricts that field to Access holders, who can also unblock it.
-  `requests FIELD` makes a field request-only: edits from people without Access need
+  `requests FIELD` (or `request FIELD`) makes a field request-only: edits from people without Access need
   approval. `remove requests FIELD` removes that restriction; `remove requests` removes
   all optional request-only restrictions; Owners stays request-only.
   `view blocked` and `view requests` show the current restrictions in a task thread.
+  These views update in place when restrictions change. New views after `space` or `clear`
+  receive live updates again. `remove block FIELD` is an alias for `unblock FIELD`.
+  Restrictions also work at creation: `task Name assign @person block due request link`.
   Restriction changes are confirmed to their editor only.
   `block all`, `requests all`, `unblock all` and `remove requests all` apply to every field.
   Blocked fields stay visible.

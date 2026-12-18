@@ -51,8 +51,8 @@ export const TASK_CREATE_USAGE = [
   '*Replace:* `edit name "New name"`, `edit assign @person`, `edit due 10/11/26 p 2 desc "New text"`, `edit access @team`, or `edit completed no` to reopen.',
   "*Clear:* `delete due p desc` clears only those fields. `delete` alone deletes the task. A task must keep its name.",
   "*Delegate dialog:* select people and teams from the pickers; at least one recipient is required (up to 20). The optional note is sent with their invitations and omitted when blank.",
-  "*Space:* `space` (or `clear`) prints a large visual separator in your DM.",
-  "*Block and request fields:* `block all` blocks every field; `requests all` makes every field request-only. `unblock all` and `remove requests all` remove optional restrictions; Owners always returns to request-only after unblocking. `block p due desc` restricts those fields to Access holders; `unblock p` removes a restriction. `requests link due` sets fields to request-only. Edits from users without Access send a proposal for Access holders to approve or reject. `remove requests link` removes that restriction; `remove requests` removes all optional request-only restrictions. Owners cannot be made unrestricted. Use `view blocked` or `view requests` in a task thread to inspect restrictions. Blocked fields stay visible. Restriction changes are confirmed only to their editor.",
+  "*Space:* `space` (or `clear`) prints a large visual separator in your DM and stops live updates to earlier assignment summaries and restriction views. New views receive live updates again.",
+  "*Block and request fields:* Restrictions work at creation: `task Name assign @person block due request link`. `request` aliases `requests`; `remove block p` aliases `unblock p`. `block all` blocks every field; `requests all` makes every field request-only. `unblock all` and `remove requests all` remove optional restrictions; Owners always returns to request-only after unblocking. `block p due desc` restricts those fields to Access holders; `unblock p` removes a restriction. `requests link due` sets fields to request-only. Edits from users without Access send a proposal for Access holders to approve or reject. `remove requests link` removes that restriction; `remove requests` removes all optional request-only restrictions. Owners cannot be made unrestricted. Use `view blocked` or `view requests` in a task thread to inspect restrictions. Blocked fields stay visible. Restriction changes are confirmed only to their editor.",
   "*Complete:* `complete` completes a task. `incomplete` (or `reopen`) requests reopening it when you lack Access. Reply in the task's thread or specify its number, e.g. `123 complete`. Bare complete also works after selecting a single task; if several tasks were shown, use a thread or number. Numbers are automatic and non-consecutive.",
   "*Access:* `access me` adds yourself; `edit access me` replaces Access with yourself. `access @person @team` adds people allowed to complete or delete the task; `edit access @person` replaces that policy. The creator starts as a task owner; additional Access starts empty. Task owners always have management rights and are omitted from Access. Use `access all` for everyone. Task owners, accepted assignees, accepted collaborators, and anyone with Access can edit task details. Access changes require ownership or current Access. A viewer without ownership or Access using complete, incomplete, or delete sends a request to owners and Access holders; they approve/decline using its buttons, or `approve complete`, `approve incomplete`, `approve delete`, or the matching `deny` command in the task thread. Add an optional explanation, e.g. `deny reopen More testing is needed`. `viewPerms` separately controls visibility; assignments never grant private viewing permission.",
   "*Owners:* `owner @person` adds task owners; `edit owner @person` replaces them. Current owners can change ownership directly. Other viewers request owner changes for a current owner to approve; blocking Owners prevents those requests. At least one owner must remain. `owner me` selects yourself. Owners and additional Access holders can complete, reopen and delete tasks, subject to viewing permission.",
@@ -209,6 +209,8 @@ type Field =
   | "completed"
   | "viewPerms"
   | "editPerms"
+  | "block"
+  | "requestFields"
   | "matchPerms";
 interface Operation {
   field: Field;
@@ -298,6 +300,10 @@ function operationAt(
   const token = tokens[index];
   if (!token || token.quoted) return undefined;
   const word = token.value.toLowerCase();
+  if (word === "block") return { field: "block", size: 1 };
+  if (word === "request" || word === "requests") {
+    return { field: "requestFields", size: 1 };
+  }
   if (word === "owner" || word === "owners") return { field: "owners", size: 1 };
   if (["assign", "assignee", "assignees"].includes(word)) {
     return { field: "assign", size: 1 };
@@ -396,6 +402,33 @@ function parsePatch(tokens: Token[], start: number): TaskPatch | string {
         return "After edit, include a field and its replacement value, e.g. edit due 6/11/26 p 1.";
       }
       replacing = true;
+      continue;
+    }
+    if (operation.field === "block" || operation.field === "requestFields") {
+      const start = index;
+      while (index < tokens.length) {
+        const next = operationAt(tokens, index, replacing);
+        if (next?.field === "block" || next?.field === "requestFields") break;
+        // Field names also serve as commands. A following value starts a new edit.
+        if (next && index + 1 < tokens.length && !operationAt(tokens, index + 1)) {
+          const field = parseTaskCommand(`block ${tokens[index + 1].value}`);
+          if (field.kind !== "update" || /^all$/i.test(tokens[index + 1].value)) break;
+        }
+        index++;
+      }
+      const restriction = parseTaskCommand(
+        `${operation.field === "block" ? "block" : "requests"} ${
+          textOf(tokens.slice(start, index))
+        }`,
+      );
+      if (restriction.kind !== "update") {
+        return "Choose task fields after block or request, e.g. block p due request link.";
+      }
+      const key = operation.field;
+      patch[key] = [...new Set([...patch[key] ?? [], ...restriction.patch[key] ?? []])];
+      if (patch.block?.some((field) => patch.requestFields?.includes(field))) {
+        return "Choose either blocked or request-only for each field.";
+      }
       continue;
     }
     const valueStart = index;
@@ -810,14 +843,14 @@ export function parseTaskCommand(text: string): TaskCommand {
     .replace(/^\((\d+)\)(?=\s|$)/, "$1");
   if (command === "?") return { kind: "help", topic: "general" };
   if (/^(space|clear)$/i.test(command)) return { kind: "space" };
-  const restrictionView = /^(?:(\d+)\s+)?view\s+(blocked|requests)$/i.exec(command);
+  const restrictionView = /^(?:(\d+)\s+)?view\s+(blocked|requests?)$/i.exec(command);
   if (restrictionView) {
     const number = restrictionView[1] ? numberValue(restrictionView[1]) : undefined;
     if (restrictionView[1] && !number) return invalid("Use a valid task number.");
     return {
       kind: "restrictions",
       ...(number ? { number } : {}),
-      mode: restrictionView[2].toLowerCase() as "blocked" | "requests",
+      mode: /^blocked$/i.test(restrictionView[2]) ? "blocked" : "requests",
     };
   }
   if (/^close$/i.test(command)) return { kind: "close" };
@@ -882,7 +915,7 @@ export function parseTaskCommand(text: string): TaskCommand {
       "Bulk deletion has been removed. Use delete in a task thread or 123 delete to delete one task.",
     );
   }
-  const fieldRequest = /^(?:(\d+)\s+)?(requests|remove\s+requests)(?:\s+([\s\S]+))?$/i
+  const fieldRequest = /^(?:(\d+)\s+)?(requests?|remove\s+requests?)(?:\s+([\s\S]+))?$/i
     .exec(
       command,
     );
@@ -917,7 +950,7 @@ export function parseTaskCommand(text: string): TaskCommand {
       access: "editPerms",
       editperms: "editPerms",
     };
-    const removing = /^remove\s+requests$/i.test(fieldRequest[2]);
+    const removing = /^remove\s+requests?$/i.test(fieldRequest[2]);
     const words = (fieldRequest[3] ?? "").trim().split(/[\s,]+/).filter(Boolean);
     const fields =
       (removing && !words.length) || (words.length === 1 && /^all$/i.test(words[0]))
@@ -946,7 +979,9 @@ export function parseTaskCommand(text: string): TaskCommand {
       },
     };
   }
-  const blocking = /^(?:(\d+)\s+)?(block|unblock)(?:\s+([\s\S]+))?$/i.exec(command);
+  const blocking = /^(?:(\d+)\s+)?(block|unblock|remove\s+block)(?:\s+([\s\S]+))?$/i.exec(
+    command,
+  );
   if (blocking) {
     const number = blocking[1] ? numberValue(blocking[1]) : undefined;
     if (blocking[1] && !number) return invalid("Use a valid task number.");
@@ -983,7 +1018,7 @@ export function parseTaskCommand(text: string): TaskCommand {
       kind: "update",
       ...(number ? { number } : {}),
       patch: {
-        [blocking[2].toLowerCase()]: [...new Set(fields)],
+        [/^block$/i.test(blocking[2]) ? "block" : "unblock"]: [...new Set(fields)],
       },
     };
   }

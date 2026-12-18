@@ -1,5 +1,6 @@
 import type { Task } from "../tasks/models.ts";
-import { taskOwners } from "../tasks/access.ts";
+import { taskOwners, taskRequestFields } from "../tasks/access.ts";
+import { taskFieldName } from "./task_changes.ts";
 
 export const GREETING = [
   "💬 DM DeleBot directly; no bot mention needed.",
@@ -8,7 +9,7 @@ export const GREETING = [
   "Reply in a task’s thread with `accept`, `reject`, `delegate @person`, edits, `complete`, or `incomplete`. A number also works: `123 complete`.",
   "*Help:* `task ?` for creation, editing and delegation; `ls ?` for list filters.",
   "Accepted assignees invite collaborators with `collab @person`. Without ownership or Access, complete/incomplete/delete send requests.",
-  "*Space:* `space` adds a large visual separator in your DM.",
+  "*Space:* `space` (or `clear`) adds a large visual separator in your DM and stops live updates to earlier assignment summaries and restriction views.",
 ].join("\n\n");
 
 export const UNKNOWN_COMMAND =
@@ -20,6 +21,13 @@ function escapeText(text: string): string {
 
 export function taskTitle(task: Pick<Task, "number" | "name">): string {
   return `*${escapeText(task.name)}*`;
+}
+
+export function formatTaskRestrictions(task: Task, mode: "blocked" | "requests"): string {
+  const fields = mode === "blocked" ? task.blockedFields ?? [] : taskRequestFields(task);
+  return `${taskTitle(task)}\n\n${
+    mode === "blocked" ? "Blocked fields" : "Request-only fields"
+  }: ${fields.map(taskFieldName).join(", ") || "None"}.`;
 }
 
 function mention(userId: string): string {
